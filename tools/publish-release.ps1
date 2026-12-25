@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$Repository = 'gg18228392653-sudo/feiyu-c-runner',
-    [string]$Notes = ''
+    [string]$Notes = '',
+    [string]$GradleExe = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,11 +23,11 @@ if ($LASTEXITCODE -ne 0 -or -not $remoteLine) { throw 'Could not read origin/mai
 $remoteHead = ($remoteLine -split '\s+')[0]
 if ($head -ne $remoteHead) { throw 'Push the committed source to origin/main before publishing the release.' }
 
-$wrapper = Join-Path $root 'gradlew.bat'
-if (-not (Test-Path -LiteralPath $wrapper)) { throw 'gradlew.bat is missing.' }
+$runner = if ([string]::IsNullOrWhiteSpace($GradleExe)) { Join-Path $root 'gradlew.bat' } else { $GradleExe }
+if (-not (Test-Path -LiteralPath $runner)) { throw "Gradle executable missing: $runner" }
 Push-Location $root
 try {
-    & $wrapper --no-daemon :app:assembleDebug
+    & $runner -p $root --no-daemon :app:assembleDebug
     if ($LASTEXITCODE -ne 0) { throw 'Gradle assembleDebug failed.' }
 } finally { Pop-Location }
 $built = Join-Path $root 'app\build\outputs\apk\debug\app-debug.apk'

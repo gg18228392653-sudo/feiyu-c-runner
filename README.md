@@ -49,6 +49,7 @@ pwsh -File tools\publish-release.ps1 -Repository gg18228392653-sudo/feiyu-c-runn
 ```
 
 脚本会重新构建、验签、创建 `v<version>-code<code>` Release、上传 APK 和 `sha256.txt`，最后公开 Release。脚本不包含任何令牌或签名私钥。
+本机已有 Gradle 8.10.2 时可加 `-GradleExe 'C:\path\to\gradle.bat'` 跳过 Wrapper 下载。
 
 ## 目录
 
