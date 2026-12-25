@@ -22,7 +22,9 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
@@ -49,6 +51,7 @@ final class AppUpdater {
     static final String EXTRA_CODE = "update_code";
     static final String EXTRA_URL = "update_url";
     static final String EXTRA_SHA256 = "update_sha256";
+    static final String EXTRA_BYTES = "update_bytes";
     static final String PREF_PENDING = "update_install_pending";
     private static final String PREF_CODE = "update_install_pending_code";
     private static final String CHANNEL_ID = "app_updates";
@@ -129,7 +132,7 @@ final class AppUpdater {
             String error = null;
             try {
                 if (release.code <= currentVersionCode(appContext)) throw new IllegalStateException("当前已是最新版本");
-                apk = download(appContext, release.url, release.sha256);
+                apk = download(appContext, release);
                 verifyDownloadedPackage(appContext, apk, release.code);
             } catch (Exception failure) {
                 error = safeError(failure);
@@ -335,26 +338,70 @@ final class AppUpdater {
         }
     }
 
-    private static File download(Context context, String url, String expectedSha) throws Exception {
+    private static File download(Context context, Release release) throws Exception {
         File directory = new File(context.getCacheDir(), "updates");
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IllegalStateException("无法创建更新缓存目录");
         File temporary = new File(directory, APK_NAME + ".part");
         File completed = new File(directory, APK_NAME);
+        if (temporary.exists()) temporary.delete();
+        long expectedBytes = release.bytes;
+        Exception lastFailure = null;
+        long received = 0;
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-        connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-        connection.setReadTimeout(READ_TIMEOUT_MS);
-        connection.setInstanceFollowRedirects(true);
-        connection.setRequestProperty("User-Agent", "FeiyuC-Android-Updater");
-        try {
-            int status = connection.getResponseCode();
-            if (status != HttpURLConnection.HTTP_OK) throw new IllegalStateException("下载更新失败 HTTP " + status);
-            if (!"https".equalsIgnoreCase(connection.getURL().getProtocol())) throw new SecurityException("更新包下载连接不安全");
-            long length = connection.getContentLengthLong();
-            if (length > MAX_APK_BYTES) throw new IllegalStateException("更新包超过 100 MB");
-            try (InputStream input = connection.getInputStream(); FileOutputStream output = new FileOutputStream(temporary)) {
-                byte[] buffer = new byte[32768];
-                long received = 0;
+        final int maxAttempts = 6;
+        for (int attempt = 0; attempt < maxAttempts && (expectedBytes <= 0 || received < expectedBytes); attempt++) {
+            if (attempt > 0) {
+                try { Thread.sleep(400L * attempt); } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            digest.reset();
+            received = temporary.isFile() ? temporary.length() : 0;
+            if (received > 0) {
+                try (InputStream prior = new FileInputStream(temporary)) {
+                    byte[] saved = new byte[32768];
+                    for (int count; (count = prior.read(saved)) != -1;) digest.update(saved, 0, count);
+                }
+            }
+            HttpURLConnection connection = null;
+            InputStream input = null;
+            FileOutputStream output = null;
+            boolean attemptComplete = false;
+            try {
+                connection = openReleaseDownload(release.url, received);
+                int status = connection.getResponseCode();
+                if (status == 416 && received > 0) {
+                    connection.disconnect();
+                    connection = null;
+                    if (expectedBytes > 0 && received == expectedBytes) break;
+                    temporary.delete();
+                    received = 0;
+                    digest.reset();
+                    continue;
+                }
+                boolean partial = received > 0 && status == HttpURLConnection.HTTP_PARTIAL;
+                if (status != HttpURLConnection.HTTP_OK && !partial) {
+                    throw new IllegalStateException("下载更新失败 HTTP " + status);
+                }
+                if (!partial) {
+                    received = 0;
+                    digest.reset();
+                    output = new FileOutputStream(temporary, false);
+                } else {
+                    String contentRange = connection.getHeaderField("Content-Range");
+                    if (contentRange != null && !contentRange.startsWith("bytes " + received + "-")) {
+                        throw new IOException("更新服务返回的范围不一致");
+                    }
+                    output = new FileOutputStream(temporary, true);
+                }
+                long declared = partial ? -1 : connection.getContentLengthLong();
+                if (declared > MAX_APK_BYTES || received + Math.max(0, declared) > MAX_APK_BYTES) {
+                    throw new IllegalStateException("更新包超过 100 MB");
+                }
+                if (expectedBytes <= 0 && declared > 0) expectedBytes = declared;
+                input = connection.getInputStream();
+                byte[] buffer = new byte[16384];
                 for (int count; (count = input.read(buffer)) != -1;) {
                     received += count;
                     if (received > MAX_APK_BYTES) throw new IllegalStateException("更新包超过 100 MB");
@@ -362,21 +409,68 @@ final class AppUpdater {
                     output.write(buffer, 0, count);
                 }
                 output.getFD().sync();
+                if (expectedBytes > 0 && received != expectedBytes) throw new IOException("下载提前结束");
+                attemptComplete = true;
+            } catch (Exception failure) {
+                lastFailure = failure;
+                if (failure instanceof SecurityException || failure instanceof IllegalArgumentException) break;
+            } finally {
+                if (input != null) try { input.close(); } catch (Exception ignored) {}
+                if (output != null) try { output.close(); } catch (Exception ignored) {}
+                if (connection != null) connection.disconnect();
             }
-        } catch (Exception failure) {
-            temporary.delete();
-            throw failure;
-        } finally {
-            connection.disconnect();
+            if (attemptComplete) break;
+        }
+        if (expectedBytes > 0 && received != expectedBytes) {
+            throw new IllegalStateException("更新包下载不完整，已下载 " + received + "/" + expectedBytes + " 字节"
+                    + (lastFailure == null || lastFailure.getMessage() == null ? "" : "（" + lastFailure.getMessage() + "）"));
         }
         String actual = hex(digest.digest());
-        if (!actual.equalsIgnoreCase(expectedSha)) {
+        if (!actual.equalsIgnoreCase(release.sha256)) {
             temporary.delete();
             throw new SecurityException("更新包 SHA-256 校验失败");
         }
         if (completed.exists() && !completed.delete()) throw new IllegalStateException("无法替换旧的更新缓存");
         if (!temporary.renameTo(completed)) throw new IllegalStateException("无法保存更新包");
         return completed;
+    }
+
+    private static HttpURLConnection openReleaseDownload(String address, long offset) throws Exception {
+        URL current = new URL(address);
+        for (int redirects = 0; redirects <= 5; redirects++) {
+            if (!"https".equalsIgnoreCase(current.getProtocol()) || !isTrustedDownloadHost(current.getHost())) {
+                throw new SecurityException("更新包下载地址不可信");
+            }
+            HttpURLConnection connection = (HttpURLConnection) current.openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            connection.setReadTimeout(READ_TIMEOUT_MS);
+            connection.setRequestProperty("User-Agent", "FeiyuC-Android-Updater");
+            connection.setRequestProperty("Accept", "application/octet-stream");
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            if (offset > 0) connection.setRequestProperty("Range", "bytes=" + offset + "-");
+            try {
+                int status = connection.getResponseCode();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    String location = connection.getHeaderField("Location");
+                    connection.disconnect();
+                    if (location == null || redirects == 5) throw new IOException("更新下载重定向无效");
+                    current = new URL(current, location);
+                    continue;
+                }
+                return connection;
+            } catch (Exception failure) {
+                connection.disconnect();
+                throw failure;
+            }
+        }
+        throw new IOException("更新下载重定向过多");
+    }
+
+    private static boolean isTrustedDownloadHost(String host) {
+        if (host == null) return false;
+        String value = host.toLowerCase(Locale.ROOT);
+        return "github.com".equals(value) || value.endsWith(".githubusercontent.com");
     }
 
     private static void verifyDownloadedPackage(Context context, File apk, int expectedCode) throws Exception {
@@ -474,6 +568,7 @@ final class AppUpdater {
         return new Intent(context, MainActivity.class).setAction(ACTION_SHOW_UPDATE)
                 .putExtra(EXTRA_VERSION, release.tag).putExtra(EXTRA_CODE, release.code)
                 .putExtra(EXTRA_URL, release.url).putExtra(EXTRA_SHA256, release.sha256)
+                .putExtra(EXTRA_BYTES, release.bytes)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
     }
 
@@ -527,9 +622,11 @@ final class AppUpdater {
         String url = intent.getStringExtra(EXTRA_URL);
         String sha = intent.getStringExtra(EXTRA_SHA256);
         int code = intent.getIntExtra(EXTRA_CODE, 0);
+        long bytes = intent.getLongExtra(EXTRA_BYTES, 0);
         if (tag == null || url == null || sha == null || code <= 0 || !url.startsWith(downloadPrefix)
                 || !isSha256(sha.toLowerCase(Locale.ROOT))) return null;
-        return new Release(tag, displayVersion(tag), code, url, sha, 0);
+        if (bytes < 0 || bytes > MAX_APK_BYTES) bytes = 0;
+        return new Release(tag, displayVersion(tag), code, url, sha, bytes);
     }
 
     private static String safeError(Exception error) {
