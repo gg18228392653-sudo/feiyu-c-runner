@@ -68,6 +68,21 @@ final class EditorGutter extends View {
             for (int row = start; row <= stop; row++) {
                 int top = offsetY + layout.getLineTop(row);
                 int bottom = offsetY + layout.getLineBottom(row);
+                AgentDiff.Row diff = editor instanceof SourceEditor ? ((SourceEditor) editor).diffRow(row) : null;
+                if (diff != null) {
+                    if (diff.kind != AgentDiff.SAME) {
+                        paint.setColor(((SourceEditor) editor).diffBackground(diff.kind));
+                        canvas.drawRect(0, top, getWidth(), bottom, paint);
+                        paint.setColor(((SourceEditor) editor).diffForeground(diff.kind));
+                        paint.setTextAlign(Paint.Align.LEFT);
+                        canvas.drawText(diff.kind == AgentDiff.DELETED ? "−" : "+", 4 * density,
+                                offsetY + layout.getLineBaseline(row), paint);
+                        paint.setTextAlign(Paint.Align.RIGHT);
+                    } else paint.setColor(foreground);
+                    canvas.drawText(String.valueOf(diff.kind == AgentDiff.DELETED ? diff.oldLine : diff.newLine),
+                            textX, offsetY + layout.getLineBaseline(row), paint);
+                    continue;
+                }
                 if (row == current) {
                     paint.setColor(currentBackground);
                     canvas.drawRect(0, top, getWidth(), bottom, paint);

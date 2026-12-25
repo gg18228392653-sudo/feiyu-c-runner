@@ -106,6 +106,12 @@ public final class MainActivity extends Activity {
     private LinearLayout workspace, drawer, settings, problemList;
     private View drawerScrim, settingsScrim, inputRow;
     private SourceEditor editor;
+    private SourceEditor diffEditor;
+    private EditorGutter diffGutter;
+    private LinearLayout editorRow;
+    private LinearLayout diffRow;
+    private Button applyButton;
+    private AgentPreview agentPreview;
     private EditorGutter gutter;
     private AiPanel ai;
     private WorkbenchSplit panes;
@@ -129,6 +135,19 @@ public final class MainActivity extends Activity {
     private volatile boolean destroyed;
     private volatile long runGeneration;
     private long sourceRevision;
+
+    private static final class AgentPreview {
+        final String source, updated;
+        final long revision;
+        final AgentDiff diff;
+
+        AgentPreview(String source, long revision, String updated) {
+            this.source = source;
+            this.revision = revision;
+            this.updated = updated;
+            diff = new AgentDiff(source, updated);
+        }
+    }
 
     @Override public void onCreate(Bundle bundle) {
         super.onCreate(bundle);
@@ -190,7 +209,7 @@ public final class MainActivity extends Activity {
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers()
-                && (settingsOpen || drawer != null || ai != null && ai.isOpen())) {
+                && (settingsOpen || drawer != null || ai != null && ai.isOpen() || agentPreview != null)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) onBackPressed();
             return true;
         }
@@ -201,6 +220,7 @@ public final class MainActivity extends Activity {
         if (settingsOpen) closeSettings();
         else if (drawer != null) closeDrawer();
         else if (ai != null && ai.isOpen()) ai.back();
+        else if (agentPreview != null) cancelAgentPreview();
         else super.onBackPressed();
     }
 
@@ -223,9 +243,12 @@ public final class MainActivity extends Activity {
         boolean consoleFocus = terminalInput.hasFocus();
         boolean editorFocus = editor.hasFocus();
         String input = terminalInput.getText().toString();
+        long revision = sourceRevision;
         buildWorkspace(editor.getText().toString(), editor.getSelectionStart(), editor.getSelectionEnd(),
                 editor.getScrollX(), editor.getScrollY(), input, editorFocus);
+        sourceRevision = revision;
         editor.inheritHistory(oldEditor);
+        showAgentDiff();
         if (reopen) showSettings();
         else if (reopenAi) ai.show();
         else if (consoleFocus && terminalInput.isEnabled()) terminalInput.requestFocus();
@@ -258,8 +281,12 @@ public final class MainActivity extends Activity {
             @Override public boolean apply(String expectedSource, long expectedRevision, String updatedSource) {
                 if (editor == null || expectedRevision != sourceRevision
                         || !expectedSource.equals(editor.getText().toString())) return false;
+                cancelAgentPreview();
                 editor.replaceCode(updatedSource);
                 return true;
+            }
+            @Override public boolean stage(String expectedSource, long expectedRevision, String updatedSource) {
+                return stageAgentCode(expectedSource, expectedRevision, updatedSource);
             }
             @Override public void insert(String code) { insertAiCode(code); }
         });
@@ -290,8 +317,54 @@ public final class MainActivity extends Activity {
 
     private void insertAiCode(String code) {
         if (code.isEmpty()) return;
+        cancelAgentPreview();
         if (editor.getSelectionStart() < 0 || editor.getSelectionEnd() < 0) editor.setSelection(editor.length());
         editor.insert(code);
+    }
+
+    private boolean stageAgentCode(String expectedSource, long expectedRevision, String updatedSource) {
+        if (editor == null || expectedSource == null || updatedSource == null
+                || expectedRevision != sourceRevision || !expectedSource.contentEquals(editor.getText())) return false;
+        if (expectedSource.equals(updatedSource)) {
+            cancelAgentPreview();
+            return true;
+        }
+        editor.clearComposingText();
+        editor.finishPendingInput();
+        agentPreview = new AgentPreview(expectedSource, expectedRevision, updatedSource);
+        showAgentDiff();
+        return true;
+    }
+
+    private void showAgentDiff() {
+        if (diffRow == null) return;
+        if (agentPreview != null && (agentPreview.revision != sourceRevision
+                || !agentPreview.source.contentEquals(editor.getText()))) agentPreview = null;
+        boolean pending = agentPreview != null;
+        editorRow.setVisibility(pending ? View.GONE : View.VISIBLE);
+        diffRow.setVisibility(pending ? View.VISIBLE : View.GONE);
+        if (pending) {
+            diffEditor.showDiff(agentPreview.diff, this::cancelAgentPreview);
+            editor.clearFocus();
+            InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+            if (keyboard != null) keyboard.hideSoftInputFromWindow(editor.getWindowToken(), 0);
+            diffEditor.requestFocus();
+        }
+        updateEditorHistoryUi();
+    }
+
+    private void cancelAgentPreview() {
+        if (agentPreview == null) return;
+        agentPreview = null;
+        showAgentDiff();
+    }
+
+    private void applyAgentPreview() {
+        AgentPreview pending = agentPreview;
+        if (pending == null) return;
+        boolean current = pending.revision == sourceRevision && pending.source.contentEquals(editor.getText());
+        cancelAgentPreview();
+        if (current) editor.replaceCode(pending.updated);
     }
 
     private boolean handleUpdateIntent(Intent intent) {
@@ -407,7 +480,12 @@ public final class MainActivity extends Activity {
         fileLabel.setCompoundDrawablePadding(dp(6));
         fileLabel.setPadding(dp(8), 0, dp(8), 0);
         bar.addView(fileLabel, new LinearLayout.LayoutParams(0, -1, 1));
-        undoButton = iconAction(text("撤销", "Undo"), Icon.UNDO, false, v -> editor.undoEdit());
+        applyButton = button(text("应用", "Apply"), null, true, v -> applyAgentPreview());
+        applyButton.setVisibility(View.GONE);
+        bar.addView(applyButton, new LinearLayout.LayoutParams(-2, dp(48)));
+        undoButton = iconAction(text("撤销", "Undo"), Icon.UNDO, false, v -> {
+            if (agentPreview != null) cancelAgentPreview(); else editor.undoEdit();
+        });
         redoButton = iconAction(text("重做", "Redo"), Icon.REDO, false, v -> editor.redoEdit());
         bar.addView(undoButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
         bar.addView(redoButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -417,7 +495,7 @@ public final class MainActivity extends Activity {
         settingsButton = iconAction(text("设置", "Settings"), Icon.SETTINGS, false, v -> showSettings());
         insetIconBackground(run, colors.interactive(run, colors.runAccent, 0, 12));
         insetIconBackground(settingsButton, actionSurface(settingsButton, false));
-        bar.addView(run, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        bar.addView(run, new LinearLayout.LayoutParams(dp(42), dp(42)));
         bar.addView(settingsButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         FrameLayout installedRoot = root;
@@ -458,14 +536,15 @@ public final class MainActivity extends Activity {
 
     private void updateEditorHistoryUi() {
         if (editor == null || undoButton == null || redoButton == null) return;
-        enable(undoButton, editor.canUndoEdit());
-        enable(redoButton, editor.canRedoEdit());
+        enable(undoButton, agentPreview != null || editor.canUndoEdit());
+        enable(redoButton, agentPreview == null && editor.canRedoEdit());
+        applyButton.setVisibility(agentPreview == null ? View.GONE : View.VISIBLE);
     }
 
     private View buildEditor() {
         LinearLayout section = column();
         section.setBackgroundColor(colors.editor);
-        LinearLayout editorRow = new LinearLayout(this);
+        editorRow = new LinearLayout(this);
         editorRow.setOrientation(LinearLayout.HORIZONTAL);
         editorRow.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         editorRow.setClipChildren(true);
@@ -483,11 +562,34 @@ public final class MainActivity extends Activity {
                 colors.hairline, colors.error, colors.warning);
         editorRow.addView(gutter, new LinearLayout.LayoutParams(gutter.preferredWidth(), -1));
         editorRow.addView(editor, new LinearLayout.LayoutParams(0, -1, 1));
+        diffRow = new LinearLayout(this);
+        diffRow.setOrientation(LinearLayout.HORIZONTAL);
+        diffRow.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        diffRow.setClipChildren(true);
+        diffRow.setVisibility(View.GONE);
+        section.addView(diffRow, new LinearLayout.LayoutParams(-1, 0, 1));
+        diffEditor = new SourceEditor(themed());
+        diffEditor.configure(colors, fontSize, line -> null);
+        diffEditor.setContentDescription(text("C 代码修改预览", "C code changes"));
+        diffGutter = new EditorGutter(this, diffEditor, line -> null);
+        diffGutter.colors(colors.gutter, colors.muted, colors.activeLineNumber, colors.currentLine,
+                colors.hairline, colors.error, colors.warning);
+        diffRow.addView(diffGutter, new LinearLayout.LayoutParams(diffGutter.preferredWidth(), -1));
+        diffRow.addView(diffEditor, new LinearLayout.LayoutParams(0, -1, 1));
+        diffEditor.onViewportChanged(() -> {
+            ViewGroup.LayoutParams params = diffGutter.getLayoutParams();
+            if (params != null && params.width != diffGutter.preferredWidth()) {
+                params.width = diffGutter.preferredWidth();
+                diffGutter.setLayoutParams(params);
+            }
+            diffGutter.invalidate();
+        });
         editor.onViewportChanged(this::updateGutter);
         editor.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 if (replacing) return;
+                cancelAgentPreview();
                 sourceRevision++;
                 dirty = true;
                 updateFileUi();
@@ -516,6 +618,7 @@ public final class MainActivity extends Activity {
         labels.setPadding(dp(4), 0, dp(4), 0);
         for (String value : new String[]{"{", "}", "(", ")", "[", "]", ";", "\"", "#", "<", ">", "=", "+", "-", "*", "/", "&", "|", "Tab"}) {
             Button b = button(value, null, false, v -> {
+                cancelAgentPreview();
                 editor.requestFocus();
                 if (value.equals("Tab")) editor.insertTab();
                 else if (value.equals("}")) editor.insertClosingBrace();
@@ -799,7 +902,7 @@ public final class MainActivity extends Activity {
         boolean showingStop = isActive();
         boolean canStop = state == RunState.STARTING || state == RunState.RUNNING;
         run.setImageDrawable(new Glyph(showingStop ? Icon.STOP : Icon.PLAY,
-                showingStop ? colors.warning : colors.onRun, dp(showingStop ? 20 : 18)));
+                showingStop ? colors.warning : colors.onRun, dp(26)));
         String action = showingStop ? text("停止", "Stop") : text("运行", "Run");
         run.setContentDescription(action);
         run.setTooltipText(action);
@@ -1313,6 +1416,7 @@ public final class MainActivity extends Activity {
     }
 
     private void installCode(String name, String local, Uri uri, String code, boolean changed) {
+        cancelAgentPreview();
         runGeneration++;
         main.removeCallbacks(timer);
         NativeCompiler.Session previous = session;
@@ -1657,6 +1761,9 @@ public final class MainActivity extends Activity {
                 size.setText(fontLabel());
                 preview.setTextSize(fontSize);
                 editor.setTextSize(fontSize);
+                diffEditor.setTextSize(fontSize);
+                diffGutter.requestLayout();
+                diffGutter.invalidate();
                 updateGutter();
             }
             @Override public void onStartTrackingTouch(SeekBar bar) {}
@@ -1844,7 +1951,7 @@ public final class MainActivity extends Activity {
         control.setPadding(0, 0, 0, 0);
         control.setScaleType(android.widget.ImageView.ScaleType.CENTER);
         int ink = icon == Icon.PLAY ? colors.onRun : accent ? colors.accent : colors.text;
-        control.setImageDrawable(new Glyph(icon, ink, dp(icon == Icon.PLAY ? 18 : 20)));
+        control.setImageDrawable(new Glyph(icon, ink, dp(icon == Icon.PLAY ? 26 : 20)));
         control.setBackground(actionSurface(control, false));
         control.setContentDescription(description);
         control.setTooltipText(description);

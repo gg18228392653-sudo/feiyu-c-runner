@@ -2,11 +2,15 @@ package com.dayu.crunner;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Layout;
+import android.text.InputFilter;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
@@ -62,6 +66,8 @@ final class SourceEditor extends EditText {
     private String compositionBefore;
     private int compositionBeforeStart, compositionBeforeEnd;
     private boolean applying, loading;
+    private AgentDiff diff;
+    private Runnable cancelPreview;
 
     SourceEditor(Context context) {
         super(context);
@@ -123,11 +129,55 @@ final class SourceEditor extends EditText {
 
     void onHistoryChanged(Runnable listener) { historyListener = listener; }
 
+    void showDiff(AgentDiff value, Runnable cancel) {
+        setFilters(new InputFilter[0]);
+        diff = null;
+        loadCode(value.display);
+        diff = value;
+        cancelPreview = cancel;
+        setKeyListener(null);
+        setTextIsSelectable(true);
+        setCursorVisible(false);
+        setShowSoftInputOnFocus(false);
+        setFilters(new InputFilter[]{(source, start, end, dest, dstart, dend) -> dest.subSequence(dstart, dend)});
+        int offset = 0;
+        for (AgentDiff.Row row : value.rows) {
+            int end = value.display.indexOf('\n', offset);
+            if (end < 0) end = value.display.length();
+            if (row.kind != AgentDiff.SAME && end > offset) getText().setSpan(
+                    new ForegroundColorSpan(diffForeground(row.kind)), offset, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            offset = end + 1;
+        }
+        post(() -> {
+            Layout layout = getLayout();
+            if (layout != null) {
+                int first = Math.min(value.firstChange(), layout.getLineCount() - 1);
+                scrollTo(0, Math.max(0, layout.getLineTop(first) - getHeight() / 3));
+            }
+        });
+        notifyViewport();
+    }
+
+    AgentDiff.Row diffRow(int index) { return diff == null ? null : diff.row(index); }
+
+    void finishPendingInput() { finishCompositionHistory(); }
+
+    int diffForeground(int kind) {
+        return kind == AgentDiff.DELETED ? Color.parseColor(colors.light ? "#B42318" : "#FFAAA5")
+                : Color.parseColor(colors.light ? "#176B36" : "#91E5AB");
+    }
+
+    int diffBackground(int kind) {
+        return kind == AgentDiff.DELETED ? Color.parseColor(colors.light ? "#FDE8E7" : "#452B2E")
+                : Color.parseColor(colors.light ? "#E1F3E5" : "#203D2D");
+    }
+
     boolean canUndoEdit() { return !undo.isEmpty(); }
 
     boolean canRedoEdit() { return !redo.isEmpty(); }
 
     void undoEdit() {
+        if (diff != null) { if (cancelPreview != null) cancelPreview.run(); return; }
         if (undo.isEmpty()) return;
         EditRecord record = undo.removeLast();
         applyRecord(record.before, record.beforeStart, record.beforeEnd);
@@ -136,6 +186,7 @@ final class SourceEditor extends EditText {
     }
 
     void redoEdit() {
+        if (diff != null) return;
         if (redo.isEmpty()) return;
         EditRecord record = redo.removeLast();
         applyRecord(record.after, record.afterStart, record.afterEnd);
@@ -250,6 +301,7 @@ final class SourceEditor extends EditText {
     }
 
     private void replaceRange(int start, int end, String value, int selectionStart, int selectionEnd) {
+        if (diff != null) return;
         if (selectionStart >= 0) {
             overrideStart = selectionStart;
             overrideEnd = selectionEnd < 0 ? selectionStart : selectionEnd;
@@ -368,6 +420,7 @@ final class SourceEditor extends EditText {
                 return true;
             }
         }
+        if (diff != null) return super.onKeyDown(key, event);
         if (event.hasNoModifiers()) {
             if (key == KeyEvent.KEYCODE_TAB) { insertTab(); return true; }
             if (key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_NUMPAD_ENTER) {
@@ -384,6 +437,7 @@ final class SourceEditor extends EditText {
     }
 
     @Override public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+        if (diff != null) return null;
         InputConnection base = super.onCreateInputConnection(outAttrs);
         if (base == null) return null;
         return new InputConnectionWrapper(base, false) {
@@ -468,7 +522,8 @@ final class SourceEditor extends EditText {
         clearRedo();
         if (recordChars > MAX_HISTORY_CHARS) {
             undo.clear();
-            historyChars = 0;
+            undo.addLast(record);
+            historyChars = recordChars;
             notifyHistoryChanged();
             return;
         }
@@ -512,6 +567,14 @@ final class SourceEditor extends EditText {
             canvas.clipRect(x, y + getExtendedPaddingTop(), x + getWidth(),
                     y + getHeight() - getExtendedPaddingBottom());
             for (int row = first; row <= last; row++) {
+                AgentDiff.Row diffLine = diffRow(row);
+                if (diffLine != null && diffLine.kind != AgentDiff.SAME) {
+                    paint.setColor(diffBackground(diffLine.kind));
+                    canvas.drawRect(x, layout.getLineTop(row) + padding, x + getWidth(),
+                            layout.getLineBottom(row) + padding, paint);
+                    continue;
+                }
+                if (diff != null) continue;
                 CompilerDiagnostic.Severity severity = marks == null ? null : marks.at(row + 1);
                 if (severity == null && row != current) continue;
                 paint.setColor(severity == CompilerDiagnostic.Severity.ERROR ? colors.errorLine
