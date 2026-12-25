@@ -27,7 +27,11 @@ $runner = if ([string]::IsNullOrWhiteSpace($GradleExe)) { Join-Path $root 'gradl
 if (-not (Test-Path -LiteralPath $runner)) { throw "Gradle executable missing: $runner" }
 Push-Location $root
 try {
-    & $runner -p $root --no-daemon :app:assembleDebug
+    # Gradle writes progress and JVM notices to stderr; keep those as output rather than terminating the publisher.
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $runner -p $root --no-daemon :app:assembleDebug 2>&1 | ForEach-Object { Write-Host "$_" } }
+    finally { $ErrorActionPreference = $previousErrorAction }
     if ($LASTEXITCODE -ne 0) { throw 'Gradle assembleDebug failed.' }
 } finally { Pop-Location }
 $built = Join-Path $root 'app\build\outputs\apk\debug\app-debug.apk'
