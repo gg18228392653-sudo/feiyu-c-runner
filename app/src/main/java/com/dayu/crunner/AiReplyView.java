@@ -288,8 +288,11 @@ final class AiReplyView extends LinearLayout {
             card.addView(divider, new LayoutParams(MATCH, dp(1)));
 
             scroll = new CodeScroll();
-            scroll.setFillViewport(true);
-            scroll.setOverScrollMode(OVER_SCROLL_IF_CONTENT_SCROLLS);
+             scroll.setFillViewport(true);
+             scroll.setOverScrollMode(OVER_SCROLL_IF_CONTENT_SCROLLS);
+             scroll.setHorizontalScrollBarEnabled(true);
+             scroll.setScrollbarFadingEnabled(false);
+             scroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_INSET);
             scroll.setLayoutDirection(LAYOUT_DIRECTION_LTR);
             card.addView(scroll, new LayoutParams(MATCH, WRAP));
 

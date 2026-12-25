@@ -911,8 +911,7 @@ public final class AiPanel {
         String title = selected.title == null || selected.title.trim().isEmpty() ? "新对话" : selected.title;
         boolean branch = store.isBranch(selected);
         String path = branch ? branchPath(selected) : "";
-        branchBadge.setVisibility(branch ? View.VISIBLE : View.GONE);
-        if (branch) branchBadge.setText("⟦" + path + "⟧");
+        branchBadge.setVisibility(View.GONE);
         conversation.setText(title);
         conversation.setContentDescription(branch ? "旁聊 " + path + "：" + title : title);
         conversation.setTooltipText(selected.titleSummary == null || selected.titleSummary.isEmpty()
@@ -2626,7 +2625,7 @@ public final class AiPanel {
 
     private void updateModeButtons() {
         if (agentToggle != null) {
-            agentToggle.setText(agentMode ? "Agent模式 已开启" : "Agent模式");
+            agentToggle.setText("Agent模式");
             agentToggle.setSelected(agentMode);
             agentToggle.setTextColor(agentMode ? theme.onAccent : theme.text);
             agentToggle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -2635,7 +2634,14 @@ public final class AiPanel {
                     agentMode ? theme.accent : theme.floatingBar, agentMode ? theme.accent : theme.hairline, 17),
                     0, dp(3), 0, dp(3)));
         }
-        if (reasoningButton != null) reasoningButton.setText("思考 " + selectedEffort);
+        if (reasoningButton != null) {
+            reasoningButton.setText("思考 " + selectedEffort);
+            boolean activeEffort = !"off".equalsIgnoreCase(selectedEffort);
+            reasoningButton.setTextColor(activeEffort ? theme.onAccent : theme.text);
+            reasoningButton.setBackground(new InsetDrawable(theme.interactive(reasoningButton,
+                    activeEffort ? theme.accent : theme.floatingBar,
+                    activeEffort ? theme.accent : theme.hairline, 17), 0, dp(3), 0, dp(3)));
+        }
         host.getSharedPreferences("ai_chat", Context.MODE_PRIVATE).edit()
                 .putBoolean("agent_mode", agentMode).putString("reasoning_effort", selectedEffort).apply();
     }
