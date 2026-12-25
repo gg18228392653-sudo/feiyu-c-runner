@@ -588,6 +588,7 @@ public final class AiPanel {
         modeRow.addView(modeNote, noteSize);
         Settings currentSettings = store.settings();
         selectedEffort = currentSettings.reasoningEffort;
+        agentMode = host.getSharedPreferences("ai_chat", Context.MODE_PRIVATE).getBoolean("agent_mode", false);
         updateModeButtons();
         send = icon(Mark.Icon.SEND, "发送", v -> {
             if (active == null) start(null);
@@ -1774,9 +1775,20 @@ public final class AiPanel {
             effortOptionsInput = settingField(fields, "思考强度选项（逗号分隔）", InputType.TYPE_CLASS_TEXT, 256,
                     String.join(", ", defaults), "off, low, medium, high, xhigh, max");
         } else {
-        effortOptionsInput = settingField(fields, "思考强度选项（逗号分隔）", InputType.TYPE_CLASS_TEXT, 256,
-                String.join(", ", effortSettings.availableEfforts), "off, low, medium, high, xhigh, max");
+            effortOptionsInput = settingField(fields, "思考强度选项（逗号分隔）", InputType.TYPE_CLASS_TEXT, 256,
+                    String.join(", ", effortSettings.availableEfforts), "off, low, medium, high, xhigh, max");
         }
+        effortOptionsInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                ArrayList<String> options = parseEffortOptions(s == null ? "" : s.toString());
+                if (!options.contains(selectedEffort)) {
+                    selectedEffort = options.get(0);
+                    if (reasoningButton != null) reasoningButton.setText("思考 " + selectedEffort);
+                }
+            }
+            @Override public void afterTextChanged(Editable e) {}
+        });
         TextView configStatus = label("", 12, theme.muted);
         settingsStatus = configStatus;
         configStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -1896,8 +1908,8 @@ public final class AiPanel {
         final boolean modelsUrlAuto = modelsUrl.isEmpty() || Boolean.TRUE.equals(modelsUrlInput.getTag());
         final String savedModelsUrl = modelsUrlAuto ? defaultModelsUrl(endpoint) : modelsUrl;
         final String savedEffort = selectedEffort;
-        final ArrayList<String> savedEfforts = current.customEfforts
-                ? new ArrayList<>(current.availableEfforts) : new ArrayList<>();
+        final ArrayList<String> savedEfforts = parseEffortOptions(effortOptionsInput.getText().toString());
+        if (!savedEfforts.contains(savedEffort)) savedEfforts.add(savedEffort);
         SETTINGS_IO.execute(() -> {
             boolean success;
             try { success = store.saveSettings(endpoint, model, key, savedEffort, savedEfforts, true); }
@@ -2562,7 +2574,7 @@ public final class AiPanel {
         if (!branchWindow) updateToolbarActions(titleBar.getWidth());
         updateTitle();
         if (!branchWindow) {
-            history.setEnabled(!configuring);
+            history.setEnabled(!savingSettings);
             newConversation.setEnabled(!savingSettings);
             more.setEnabled(!savingSettings);
         }
@@ -2588,6 +2600,19 @@ public final class AiPanel {
         if (reasoningButton != null) reasoningButton.setText("思考 " + selectedEffort);
         host.getSharedPreferences("ai_chat", Context.MODE_PRIVATE).edit()
                 .putBoolean("agent_mode", agentMode).putString("reasoning_effort", selectedEffort).apply();
+    }
+
+    private ArrayList<String> parseEffortOptions(String text) {
+        ArrayList<String> options = new ArrayList<>();
+        if (text != null) {
+            for (String part : text.split("[,，\\s]+")) {
+                String value = part.trim().toLowerCase(java.util.Locale.ROOT);
+                if (value.matches("[a-z][a-z0-9_-]{0,31}") && !options.contains(value)) options.add(value);
+            }
+        }
+        if (options.isEmpty()) options.addAll(java.util.Arrays.asList("off", "low", "medium", "high", "xhigh", "max"));
+        if (!options.contains("off")) options.add(0, "off");
+        return options;
     }
 
     private void chooseReasoningEffort(View anchor) {
