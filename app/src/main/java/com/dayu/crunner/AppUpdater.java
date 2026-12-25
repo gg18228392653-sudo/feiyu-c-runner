@@ -300,8 +300,12 @@ final class AppUpdater {
 
     static int parseVersionCode(String tag) {
         Matcher matcher = Pattern.compile("(?:^|[^0-9])code[-_ ]?(\\d+)(?:$|[^0-9])", Pattern.CASE_INSENSITIVE).matcher(tag);
-        if (!matcher.find()) matcher = Pattern.compile("(?:^|[^0-9])v?\\d+\\.\\d+\\.\\d+\\+(\\d+)(?:$|[^0-9])").matcher(tag);
-        if (!matcher.find()) return 0;
+        boolean found = matcher.find();
+        if (!found) {
+            matcher = Pattern.compile("(?:^|[^0-9])v?\\d+\\.\\d+\\.\\d+\\+(\\d+)(?:$|[^0-9])").matcher(tag);
+            found = matcher.find();
+        }
+        if (!found) return 0;
         try {
             int code = Integer.parseInt(matcher.group(1));
             return code > 0 ? code : 0;
