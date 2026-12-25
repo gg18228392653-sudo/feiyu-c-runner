@@ -1,8 +1,8 @@
 # 肥鱼C
 
-Android 上的 C 语言学习与运行工具。内置 TinyCC，支持离线编辑、自动缩进与括号配对、本地编译运行、`scanf` 输入、DeepSeek 兼容接口对话，以及通过 GitHub Releases 检查和应用内更新。
+Android 上的 C 语言学习与运行工具。内置 TinyCC，支持离线编辑、自动缩进与括号配对、本地编译运行、常驻 stdin 输入栏、DeepSeek 兼容接口对话，以及通过 GitHub Releases 检查和应用内更新。AI 对话会根据完整内容总结并动态生成标题；历史记录支持右键重命名、置顶，旁聊分支带数字路径并可单独在新窗口中打开。
 
-当前版本：`1.9.2`（`versionCode 14`）。最低 Android 8.0（API 26），目标 Android 14（API 34），APK 为 `arm64-v8a` debug 签名包。
+当前版本：`1.9.3`（`versionCode 15`）。最低 Android 8.0（API 26），目标 Android 14（API 34），APK 为 `arm64-v8a` debug 签名包。
 
 ## 下载与安装
 

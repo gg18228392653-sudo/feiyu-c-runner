@@ -9,6 +9,7 @@ import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -50,12 +51,14 @@ final class SelectionActions {
             if (event.getActionMasked() == MotionEvent.ACTION_BUTTON_PRESS) {
                 pointer[0] = event.getRawX();
                 pointer[1] = event.getRawY();
+                // A plain right click must not select a random word or expose AI rewrite actions.
+                if ((event.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0 && selection(text).isEmpty()) return true;
             }
             return false;
         });
         text.setOnContextClickListener(v -> {
             String selected = selection(text);
-            if (selected.isEmpty()) return false;
+            if (selected.isEmpty()) return true;
             Context context = text.getContext();
             LinearLayout rows = new LinearLayout(context);
             rows.setOrientation(LinearLayout.VERTICAL);
@@ -109,6 +112,7 @@ final class SelectionActions {
         button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         button.setPadding(dp(rows, 16), 0, dp(rows, 16), 0);
         button.setTextColor(theme.text);
+        button.setPointerIcon(PointerIcon.getSystemIcon(button.getContext(), PointerIcon.TYPE_HAND));
         button.setStateListAnimator(null);
         button.setBackground(theme.interactive(button, android.graphics.Color.TRANSPARENT, 0, 8));
         button.setOnClickListener(v -> action.run());

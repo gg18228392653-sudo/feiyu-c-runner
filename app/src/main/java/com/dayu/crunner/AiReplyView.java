@@ -63,6 +63,7 @@ final class AiReplyView extends LinearLayout {
         this.theme = theme;
         chinese = "zh".equals(getResources().getConfiguration().getLocales().get(0).getLanguage());
         setOrientation(VERTICAL);
+        setPointerIcon(PointerIcon.getSystemIcon(getContext(), PointerIcon.TYPE_DEFAULT));
     }
 
     void bind(String reply, boolean hasFinished, boolean canRegenerate, Actions actions) {
@@ -235,6 +236,7 @@ final class AiReplyView extends LinearLayout {
             LinearLayout card = new LinearLayout(getContext());
             card.setOrientation(VERTICAL);
             card.setBackground(theme.surface(card, theme.codeSurface, theme.hairline, 7));
+            card.setPointerIcon(PointerIcon.getSystemIcon(getContext(), PointerIcon.TYPE_DEFAULT));
             card.setPadding(dp(1), dp(1), dp(1), dp(1));
             card.setClipToOutline(true);
             root = card;
@@ -371,7 +373,10 @@ final class AiReplyView extends LinearLayout {
         private float downX, downY;
         private boolean checkDirection;
 
-        CodeScroll() { super(AiReplyView.this.getContext()); }
+        CodeScroll() {
+            super(AiReplyView.this.getContext());
+            setPointerIcon(PointerIcon.getSystemIcon(getContext(), PointerIcon.TYPE_DEFAULT));
+        }
 
         @Override public boolean onInterceptTouchEvent(MotionEvent event) {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {

@@ -246,6 +246,7 @@ public final class MainActivity extends Activity {
                 ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
         root = new FrameLayout(this);
         root.setBackgroundColor(colors.chrome);
+        root.setPointerIcon(android.view.PointerIcon.getSystemIcon(this, android.view.PointerIcon.TYPE_DEFAULT));
         workspace = column();
         workspace.setFocusableInTouchMode(true);
         workspace.setDefaultFocusHighlightEnabled(false);
@@ -802,12 +803,12 @@ public final class MainActivity extends Activity {
     }
 
     private void updateInputVisibility() {
-        boolean visible = !problemPanel && terminalInput.isEnabled();
-        if (!visible && terminalInput.hasFocus()) {
+        boolean usable = !problemPanel && terminalInput.isEnabled();
+        if (!usable && terminalInput.hasFocus()) {
             hideIme();
             terminalInput.clearFocus();
         }
-        inputRow.setVisibility(visible ? View.VISIBLE : View.GONE);
+        inputRow.setVisibility(View.VISIBLE);
     }
 
     private void focusTerminalInput() {

@@ -74,6 +74,16 @@ public final class AiPanel {
     private static final int MIN_WIDTH_DP = 340;
     private static final int MIN_HEIGHT_DP = 214;
     private static final int ACTION_DP = 48;
+    private static final int MAX_TITLE_CODE_POINTS = 24;
+    private static final int MAX_SUMMARY_CODE_POINTS = 140;
+    private static final int MAX_TITLE_INPUT = 16_000;
+    private static final String TITLE_SYSTEM_PROMPT = "FEIYU_TITLE_SUMMARY_V1\n你是对话标题编辑器。阅读整段对话，先总结当前核心主题与最新变化，再据此生成标题。\n"
+            + "要求：\n"
+            + "1. summary 是简洁的主题总结，概括当前讨论内容，不照抄用户原句，不粘贴代码；\n"
+            + "2. title 根据 summary 提炼，简洁具体，优先使用4到12个汉字，英文不超过6个词；\n"
+            + "3. 标题不要引号、书名号、Markdown、序号、句号，不要以“关于”“对话”等空词开头；\n"
+            + "4. 话题已经变化时以最新内容为准，不沿用旧标题；\n"
+            + "5. 只输出一个 JSON 对象，格式为 {\"summary\":\"主题总结\",\"title\":\"标题\"}，不要输出其他内容。";
     private final Activity host;
     private final FrameLayout root;
     private final WorkspaceTheme theme;
@@ -101,11 +111,14 @@ public final class AiPanel {
     private boolean closing;
     private FrameLayout historyOverlay;
     private LinearLayout body, chat, config, questionNav;
-    private TextView status, conversation;
+    private TextView status, conversation, branchBadge;
     private Button history, newConversation, manage, send;
     private Mark more;
     private Mark previousQuestion, latestQuestion;
     private View historyDrawer;
+    private LinearLayout historyEntries;
+    private int[] historyGeneration;
+    private String historyQuery = "";
     private ListView list;
     private TurnAdapter adapter;
     private EditText composer, endpointInput, modelInput, keyInput;
@@ -160,6 +173,16 @@ public final class AiPanel {
     private int questionCursor;
     private float touchDownY;
     private boolean touchMoved;
+
+    private static final class TitleResult {
+        final String title;
+        final String summary;
+
+        TitleResult(String title, String summary) {
+            this.title = title;
+            this.summary = summary;
+        }
+    }
 
     public AiPanel(Activity host, FrameLayout root, WorkspaceTheme theme, Consumer<String> insertCode) {
         this(host, root, theme, insertCode, new AiChatStore(host), null, null, false);
@@ -315,11 +338,13 @@ public final class AiPanel {
         window.setElevation(dp(8));
         window.setClipToOutline(true);
         window.setPadding(dp(1), dp(1), dp(1), dp(1));
+        window.setPointerIcon(defaultPointer());
         window.setClickable(true);
         window.setFocusableInTouchMode(true);
         window.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
 
         body = column();
+        body.setPointerIcon(defaultPointer());
         window.addView(body, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout bar = row();
         titleBar = bar;
@@ -336,14 +361,30 @@ public final class AiPanel {
         handle.setFocusable(true);
         ripple(handle, Color.TRANSPARENT);
         if (!branchWindow) handle.setOnClickListener(v -> renameSelected());
+        attachConversationContext(handle, () -> selected);
         handle.setOnTouchListener(new Drag());
-        handle.setPointerIcon(PointerIcon.getSystemIcon(host, PointerIcon.TYPE_GRAB));
+        hand(handle);
         bar.addView(handle, new LinearLayout.LayoutParams(0, -1, 1));
+        branchBadge = label("", 11, theme.onAccentSoft);
+        branchBadge.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        branchBadge.setGravity(Gravity.CENTER);
+        branchBadge.setPadding(dp(9), 0, dp(9), 0);
+        branchBadge.setMinHeight(dp(26));
+        branchBadge.setBackground(theme.surface(branchBadge, theme.accentSoft, theme.accent, 13));
+        branchBadge.setVisibility(View.GONE);
+        hand(branchBadge);
+        LinearLayout.LayoutParams badgeSize = new LinearLayout.LayoutParams(-2, dp(28));
+        badgeSize.setMarginEnd(dp(8));
+        handle.addView(branchBadge, badgeSize);
         conversation = label("大肥鱼", 16, theme.text);
         conversation.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         conversation.setSingleLine(true);
         conversation.setEllipsize(TextUtils.TruncateAt.END);
-        handle.addView(conversation, new LinearLayout.LayoutParams(-1, -2));
+        conversation.setGravity(Gravity.CENTER_VERTICAL);
+        hand(conversation);
+        attachConversationContext(conversation, () -> selected);
+        attachConversationContext(branchBadge, () -> selected);
+        handle.addView(conversation, new LinearLayout.LayoutParams(0, -2, 1));
         if (!branchWindow) {
             newConversation = icon(Mark.Icon.ADD, "新建对话", v -> addConversation());
             bar.addView(newConversation, new LinearLayout.LayoutParams(dp(ACTION_DP), -1));
@@ -354,14 +395,17 @@ public final class AiPanel {
         bar.addView(close, new LinearLayout.LayoutParams(dp(ACTION_DP), -1));
         if (!branchWindow) bar.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> updateToolbarActions(right - left));
         chat = column();
+        chat.setPointerIcon(defaultPointer());
         body.addView(chat, new LinearLayout.LayoutParams(-1, 0, 1));
 
         FrameLayout reading = new FrameLayout(host);
+        reading.setPointerIcon(defaultPointer());
         chat.addView(reading, new LinearLayout.LayoutParams(-1, 0, 1));
         View empty = new EmptyMark();
         empty.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         reading.addView(empty, new FrameLayout.LayoutParams(dp(48), dp(36), Gravity.CENTER));
         list = new ListView(host);
+        list.setPointerIcon(defaultPointer());
         list.setDivider(null);
         list.setClipToPadding(false);
         list.setPadding(dp(12), dp(6), dp(12), dp(4));
@@ -783,15 +827,247 @@ public final class AiPanel {
         loadingDraft = false;
         composer.setEnabled(loaded);
         updateTitle();
+        requestAiTitleIfNeeded(selected);
         refreshTurns(tail);
         showStatus(loaded ? "" : "对话读取失败", true);
         refreshActions();
     }
 
     private void updateTitle() {
-        String title = selected.title;
-        conversation.setText(configuring ? "API 设置" : title);
-        conversation.setContentDescription(store.isBranch(selected) ? "旁聊：" + title : title);
+        if (configuring) {
+            branchBadge.setVisibility(View.GONE);
+            conversation.setText("API 设置");
+            conversation.setContentDescription("API 设置");
+            conversation.setTooltipText(null);
+            return;
+        }
+        String title = selected.title == null || selected.title.trim().isEmpty() ? "新对话" : selected.title;
+        boolean branch = store.isBranch(selected);
+        String path = branch ? branchPath(selected) : "";
+        branchBadge.setVisibility(branch ? View.VISIBLE : View.GONE);
+        if (branch) branchBadge.setText("旁聊 " + path);
+        conversation.setText(title);
+        conversation.setContentDescription(branch ? "旁聊 " + path + "：" + title : title);
+        conversation.setTooltipText(selected.titleSummary == null || selected.titleSummary.isEmpty()
+                ? null : selected.titleSummary);
+    }
+
+    private String branchPath(Conversation branch) {
+        return branchPath(branch, 0);
+    }
+
+    private String branchPath(Conversation branch, int depth) {
+        if (branch == null || branch.parentId == null || branch.parentId.isEmpty()) return "";
+        if (depth >= 16) return "…";
+        store.assignBranchIndex(branch);
+        Conversation parent = store.find(branch.parentId);
+        String prefix = parent == null ? "" : branchPath(parent, depth + 1);
+        return (prefix.isEmpty() ? "" : prefix + ".") + Math.max(1, branch.branchIndex);
+    }
+
+    private int directBranchCount(Conversation conversation) {
+        int count = 0;
+        for (Conversation item : store.conversations) {
+            if (conversation.id.equals(item.parentId)) count++;
+        }
+        return count;
+    }
+
+    /** Asks the configured model for a fresh summary and title; nothing is copied from the first prompt. */
+    private void requestAiTitleIfNeeded(Conversation convo) {
+        if (disposed || convo == null || !store.load(convo)) return;
+        if (!store.needsAiTitle(convo)) return;
+        final String fingerprint = store.titleFingerprint(convo);
+        if (fingerprint.isEmpty() || fingerprint.equals(convo.titlePendingFingerprint)) return;
+        Settings settings = store.settings();
+        if (settings.endpoint.isEmpty() || settings.model.isEmpty() || !settings.hasKey) return;
+        if (!convo.endpoint.isEmpty() && !settings.endpoint.equals(convo.endpoint)) return;
+        final JSONArray prompt = titleRequestMessages(convo);
+        if (prompt == null) return;
+        final AiChatClient.Request request = new AiChatClient.Request();
+        final int generation = ++convo.titleRequestGeneration;
+        convo.titleRequest = request;
+        convo.titlePendingFingerprint = fingerprint;
+        final String endpoint = settings.endpoint;
+        final String model = settings.model;
+        WORKERS.execute(() -> {
+            final StringBuilder answer = new StringBuilder();
+            String failure = null;
+            try {
+                String key = store.key(settings);
+                AiChatClient.complete(endpoint, model, key, prompt, false, request, new AiChatClient.Sink() {
+                    @Override public void text(String delta) throws IOException {
+                        if (answer.length() + delta.length() > 12_000) throw new IOException("标题响应过长");
+                        answer.append(delta);
+                    }
+                });
+            } catch (Exception error) {
+                failure = error.getMessage();
+            }
+            final String raw = answer.toString();
+            final boolean succeeded = failure == null;
+            main.post(() -> {
+                if (disposed) return;
+                if (convo.titleRequest == request) {
+                    convo.titleRequest = null;
+                    convo.titlePendingFingerprint = "";
+                }
+                if (!succeeded) {
+                    return;
+                }
+                TitleResult result = parseTitleResult(raw);
+                if (result == null) {
+                    return;
+                }
+                if (convo.manuallyNamed || convo.titleRequestGeneration != generation
+                        || !fingerprint.equals(store.titleFingerprint(convo))) return;
+                if (store.applyAiTitle(convo, result.title, result.summary, generation, fingerprint)) {
+                    if (selected == convo) updateTitle();
+                    refreshVisibleHistory();
+                } else {
+                    if (selected == convo) showStatus("对话标题保存失败", true);
+                }
+            });
+        });
+    }
+
+    private JSONArray titleRequestMessages(Conversation convo) {
+        if (convo.turns == null || convo.turns.isEmpty()) return null;
+        ArrayList<String> blocks = new ArrayList<>();
+        for (Turn turn : convo.turns) {
+            StringBuilder block = new StringBuilder();
+            block.append("用户：").append(clip(turn.prompt, 900));
+            if (turn.reply != null && !turn.reply.isEmpty()) {
+                block.append("\n助手：").append(clip(turn.reply, 1800));
+                if (!turn.complete) block.append("（回复未完成）");
+            }
+            blocks.add(block.toString());
+        }
+        StringBuilder transcript = new StringBuilder();
+        if (!convo.branchAction.isEmpty()) transcript.append("旁聊动作：").append(convo.branchAction).append('\n');
+        if (!convo.branchSelection.isEmpty()) {
+            transcript.append("旁聊选区：").append(clip(convo.branchSelection, 500)).append('\n');
+        }
+        transcript.append("对话记录（按时间顺序）：\n");
+        ArrayList<String> chosen = new ArrayList<>();
+        int used = 0;
+        for (int i = blocks.size() - 1; i >= 0; i--) {
+            String block = blocks.get(i);
+            int remaining = MAX_TITLE_INPUT - used;
+            if (remaining < 160) break;
+            if (block.length() > remaining - 8) block = clip(block, Math.max(120, remaining - 8));
+            chosen.add(0, block);
+            used += block.length() + 2;
+        }
+        if (chosen.isEmpty()) chosen.add(clip(blocks.get(blocks.size() - 1), 1200));
+        for (String block : chosen) transcript.append(block).append("\n\n");
+        transcript.append("请先总结当前主题，再给出标题，只返回规定的 JSON。");
+        try {
+            JSONArray messages = new JSONArray();
+            messages.put(message("system", TITLE_SYSTEM_PROMPT));
+            messages.put(message("user", transcript.toString()));
+            return messages;
+        } catch (JSONException impossible) {
+            return null;
+        }
+    }
+
+    private static String clip(String value, int maxChars) {
+        if (value == null) return "";
+        if (value.length() <= maxChars) return value;
+        int end = Math.max(0, maxChars);
+        if (end > 0 && Character.isHighSurrogate(value.charAt(end - 1))) end--;
+        return value.substring(0, end);
+    }
+
+    private static TitleResult parseTitleResult(String raw) {
+        if (raw == null) return null;
+        String text = raw.trim();
+        if (text.isEmpty()) return null;
+        JSONObject json = null;
+        int open = text.indexOf('{'), close = text.lastIndexOf('}');
+        if (open >= 0 && close > open) {
+            try { json = new JSONObject(text.substring(open, close + 1)); }
+            catch (JSONException ignored) {}
+        }
+        String title = "";
+        String summary = "";
+        if (json != null) {
+            title = json.optString("title", json.optString("标题", ""));
+            summary = json.optString("summary", json.optString("总结", json.optString("摘要", "")));
+        } else if (text.indexOf('{') >= 0) {
+            title = quotedJsonField(text, "title");
+            if (title.isEmpty()) title = quotedJsonField(text, "标题");
+            summary = quotedJsonField(text, "summary");
+            if (summary.isEmpty()) summary = quotedJsonField(text, "总结");
+            if (summary.isEmpty()) summary = quotedJsonField(text, "摘要");
+        }
+        if (title.isEmpty() || summary.isEmpty()) {
+            for (String rawLine : text.split("\\r?\\n")) {
+                String line = rawLine.trim().replaceFirst("^[-*•]\\s*", "").replace("**", "").trim();
+                if (line.regionMatches(true, 0, "摘要", 0, 2)) {
+                    String value = line.substring(2).replaceFirst("^\\s*[:：]?\\s*", "");
+                    if (!value.isEmpty() && summary.isEmpty()) summary = value;
+                } else if (line.regionMatches(true, 0, "总结", 0, 2)) {
+                    String value = line.substring(2).replaceFirst("^\\s*[:：]?\\s*", "");
+                    if (!value.isEmpty() && summary.isEmpty()) summary = value;
+                } else if (line.regionMatches(true, 0, "标题", 0, 2)) {
+                    String value = line.substring(2).replaceFirst("^\\s*[:：]?\\s*", "");
+                    if (!value.isEmpty() && title.isEmpty()) title = value;
+                } else if (line.regionMatches(true, 0, "summary", 0, 7)) {
+                    String value = line.substring(7).replaceFirst("^\\s*[:：]?\\s*", "");
+                    if (!value.isEmpty() && summary.isEmpty()) summary = value;
+                } else if (line.regionMatches(true, 0, "title", 0, 5)) {
+                    String value = line.substring(5).replaceFirst("^\\s*[:：]?\\s*", "");
+                    if (!value.isEmpty() && title.isEmpty()) title = value;
+                } else if (title.isEmpty() && !line.isEmpty() && !line.startsWith("```")
+                        && !line.startsWith("{") && !line.startsWith("}")) {
+                    title = line;
+                }
+            }
+        }
+        title = cleanModelText(title, MAX_TITLE_CODE_POINTS, true);
+        summary = cleanModelText(summary, MAX_SUMMARY_CODE_POINTS, false);
+        if (title.isEmpty() && !summary.isEmpty()) title = cleanModelText(summary, MAX_TITLE_CODE_POINTS, true);
+        if (title.isEmpty()) return null;
+        if (summary.isEmpty()) summary = title;
+        return new TitleResult(title, summary);
+    }
+
+    private static String quotedJsonField(String text, String name) {
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("\"" + java.util.regex.Pattern.quote(name) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+                .matcher(text);
+        if (!matcher.find()) return "";
+        try {
+            return new JSONObject("{\"value\":\"" + matcher.group(1) + "\"}").optString("value");
+        } catch (JSONException invalid) {
+            return "";
+        }
+    }
+
+    private static String cleanModelText(String raw, int maxCodePoints, boolean title) {
+        if (raw == null) return "";
+        String value = raw.trim();
+        if (value.startsWith("```")) {
+            int firstBreak = value.indexOf('\n');
+            value = firstBreak >= 0 ? value.substring(firstBreak + 1) : "";
+            if (value.endsWith("```")) value = value.substring(0, value.length() - 3);
+        }
+        value = value.replaceAll("[\\r\\n\\t]+", " ").replaceAll("\\s+", " ").trim();
+        if (title) value = value.replaceFirst("^(?:标题|title)\\s*[:：]\\s*", "");
+        if (value.startsWith("\"") || value.startsWith("“") || value.startsWith("「") || value.startsWith("《")) {
+            value = value.substring(1).trim();
+        }
+        if (value.endsWith("\"") || value.endsWith("”") || value.endsWith("」") || value.endsWith("》")) {
+            value = value.substring(0, value.length() - 1).trim();
+        }
+        value = value.replace("**", "").replace("`", "").trim();
+        if (title) value = value.replaceAll("[。.!！?？;；:：]+$", "").trim();
+        if (value.codePointCount(0, value.length()) > maxCodePoints) {
+            value = value.substring(0, value.offsetByCodePoints(0, maxCodePoints)).trim();
+        }
+        return value;
     }
 
     private void renameSelected() {
@@ -900,11 +1176,17 @@ public final class AiPanel {
         entries.setPadding(dp(8), dp(4), dp(8), dp(8));
         scroll.addView(entries, new ScrollView.LayoutParams(-1, -2));
         int[] generation = {0};
-        Button add = button("新建对话", false, v -> {
+        historyEntries = entries;
+        historyGeneration = generation;
+        historyQuery = "";
+        Button add = button("＋  新建对话", false, v -> {
             addConversation();
             if (historyOverlay != null) filterHistory(store.historyOrder(), search.getText().toString(), entries, generation);
         });
         add.setContentDescription("新建对话");
+        add.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        add.setTextColor(theme.onAccentSoft);
+        add.setBackground(theme.interactive(add, theme.accentSoft, theme.accent, 12));
         LinearLayout.LayoutParams addParams = full(dp(48));
         addParams.setMargins(dp(10), dp(8), dp(10), dp(10));
         drawer.addView(add, addParams);
@@ -926,6 +1208,7 @@ public final class AiPanel {
 
     private void filterHistory(ArrayList<Conversation> candidates, String query, LinearLayout entries,
                                int[] generation) {
+        historyQuery = query == null ? "" : query;
         int request = ++generation[0];
         entries.removeAllViews();
         TextView loading = label("搜索中…", 13, theme.muted);
@@ -975,53 +1258,147 @@ public final class AiPanel {
 
     private void addHistoryRow(LinearLayout entries, Conversation entry, String query, int[] generation) {
         boolean isSelected = entry == selected;
+        boolean isBranch = store.isBranch(entry);
+        String path = isBranch ? branchPath(entry) : "";
+        int branches = directBranchCount(entry);
         LinearLayout item = row();
         int depth = historyDepth(entry);
-        item.setPadding(dp(10 + Math.min(3, depth) * 14), dp(5), dp(4), dp(5));
+        item.setPadding(dp(8 + Math.min(4, depth) * 10), dp(5), dp(4), dp(5));
         item.setBackground(theme.interactive(item, isSelected ? theme.accentSoft : theme.floating, 0, 14));
         item.setFocusable(true);
         item.setSelected(isSelected);
-        LinearLayout text = column();
-        String visibleTitle = entry.title;
-        if (store.isBranch(entry)) {
-            Conversation parent = store.find(entry.parentId);
-            if (parent != null) visibleTitle = "旁聊 · " + parent.title + " › " + entry.title;
+        hand(item);
+        if (isBranch || branches > 0) {
+            ForkBadge badge = new ForkBadge(isBranch ? path : String.valueOf(branches), isBranch);
+            LinearLayout.LayoutParams badgeSize = new LinearLayout.LayoutParams(-2, dp(26));
+            badgeSize.setMarginEnd(dp(8));
+            item.addView(badge, badgeSize);
         }
-        TextView name = label(visibleTitle, 14, isSelected ? theme.onAccentSoft : theme.text);
+        LinearLayout text = column();
+        TextView name = label(entry.title, 14, isSelected ? theme.onAccentSoft : theme.text);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
         text.addView(name, full(-2));
         String stamp = historyStamp(entry.updatedAt);
-        TextView date = label(stamp, 12, isSelected ? theme.onAccentSoft : theme.muted);
+        String detail = isBranch && !entry.branchAction.isEmpty() ? entry.branchAction + " · " + stamp : stamp;
+        TextView date = label(detail, 12, isSelected ? theme.onAccentSoft : theme.muted);
         date.setSingleLine(true);
+        date.setEllipsize(TextUtils.TruncateAt.END);
         text.addView(date, full(-2));
-        String branchLabel = store.isBranch(entry) ? "旁聊 · " + entry.branchAction : "主对话";
-        item.setContentDescription(branchLabel + "，" + entry.title + "，" + stamp
+        String branchLabel = isBranch ? "旁聊 " + path + (entry.branchAction.isEmpty() ? "" : "，" + entry.branchAction)
+                : branches > 0 ? "主对话，含 " + branches + " 条旁聊" : "主对话";
+        item.setContentDescription(branchLabel + "，" + entry.title + "，" + (isBranch ? detail : stamp)
                 + (entry.pinned ? "，已置顶" : ""));
         item.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
         Mark options = icon(Mark.Icon.MORE, "管理" + entry.title, v -> {
-            android.widget.PopupMenu menu = new android.widget.PopupMenu(host, v);
-            menu.getMenu().add(entry.pinned ? "取消置顶" : "置顶").setOnMenuItemClickListener(action -> {
-                if (!store.setPinned(entry, !entry.pinned)) showStatus("置顶状态保存失败", true);
-                else filterHistory(store.historyOrder(), query, entries, generation);
-                return true;
-            });
-            menu.getMenu().add("重命名").setOnMenuItemClickListener(action -> {
-                nameDialog("重命名", entry.title, nameValue -> {
-                    if (!store.rename(entry, nameValue)) showStatus("对话名称保存失败", true);
-                    else filterHistory(store.historyOrder(), query, entries, generation);
-                });
-                return true;
-            });
-            menu.getMenu().add("删除对话").setOnMenuItemClickListener(action -> {
-                deleteHistoryConversation(entry, query, entries, generation);
-                return true;
-            });
-            menu.show();
+            showHistoryEntryMenu(entry, v, true);
         });
         item.addView(options, new LinearLayout.LayoutParams(dp(40), dp(44)));
         item.setOnClickListener(v -> switchToConversation(entry));
+        attachEntryContext(item, entry);
+        attachEntryContext(text, entry);
+        attachEntryContext(name, entry);
+        attachEntryContext(date, entry);
+        attachEntryContext(options, entry);
         entries.addView(item, full(-2));
+    }
+
+    private void attachEntryContext(View view, Conversation entry) {
+        view.setOnContextClickListener(v -> {
+            showHistoryEntryMenu(entry, v, false);
+            return true;
+        });
+        hand(view);
+    }
+
+    private void attachConversationContext(View view, java.util.function.Supplier<Conversation> target) {
+        view.setOnContextClickListener(v -> {
+            Conversation entry = target.get();
+            if (entry == null || configuring) return false;
+            showCurrentContextMenu(entry, v);
+            return true;
+        });
+    }
+
+    private void showCurrentContextMenu(Conversation entry, View anchor) {
+        android.widget.PopupMenu menu = new android.widget.PopupMenu(host, anchor);
+        menu.getMenu().add("重命名").setOnMenuItemClickListener(action -> {
+            renameEntry(entry);
+            return true;
+        });
+        menu.getMenu().add(entry.pinned ? "取消置顶" : "置顶").setOnMenuItemClickListener(action -> {
+            togglePinned(entry);
+            return true;
+        });
+        if (store.isBranch(entry)) {
+            menu.getMenu().add("在新窗口中打开").setOnMenuItemClickListener(action -> {
+                openBranchInNewWindow(entry);
+                return true;
+            });
+        }
+        menu.show();
+    }
+
+    private void showHistoryEntryMenu(Conversation entry, View anchor, boolean manage) {
+        android.widget.PopupMenu menu = new android.widget.PopupMenu(host, anchor);
+        menu.getMenu().add("重命名").setOnMenuItemClickListener(action -> {
+            renameEntry(entry);
+            return true;
+        });
+        menu.getMenu().add(entry.pinned ? "取消置顶" : "置顶").setOnMenuItemClickListener(action -> {
+            togglePinned(entry);
+            return true;
+        });
+        if (store.isBranch(entry)) {
+            menu.getMenu().add("在新窗口中打开").setOnMenuItemClickListener(action -> {
+                openBranchInNewWindow(entry);
+                return true;
+            });
+        }
+        if (manage) {
+            menu.getMenu().add("删除对话").setOnMenuItemClickListener(action -> {
+                if (historyEntries != null && historyGeneration != null) {
+                    deleteHistoryConversation(entry, historyQuery, historyEntries, historyGeneration);
+                }
+                return true;
+            });
+        }
+        menu.show();
+    }
+
+    private void renameEntry(Conversation entry) {
+        nameDialog("重命名", entry.title, value -> {
+            if (!store.rename(entry, value)) {
+                showStatus("对话名称保存失败", true);
+                return;
+            }
+            refreshPanelTitles(entry);
+            refreshVisibleHistory();
+        });
+    }
+
+    private void togglePinned(Conversation entry) {
+        if (!store.setPinned(entry, !entry.pinned)) showStatus("置顶状态保存失败", true);
+        else refreshVisibleHistory();
+    }
+
+    private void openBranchInNewWindow(Conversation entry) {
+        if (!store.isBranch(entry)) return;
+        saveCurrent();
+        closeHistory();
+        windowOwner.openBranchWindow(entry);
+    }
+
+    private void refreshPanelTitles(Conversation entry) {
+        if (selected == entry) updateTitle();
+        for (AiPanel panel : windowOwner.branchWindows) {
+            if (!panel.disposed && panel.selected == entry) panel.updateTitle();
+        }
+    }
+
+    private void refreshVisibleHistory() {
+        if (historyOverlay == null || historyEntries == null || historyGeneration == null) return;
+        filterHistory(store.historyOrder(), historyQuery, historyEntries, historyGeneration);
     }
 
     private String historyGroup(Conversation convo) {
@@ -1144,6 +1521,9 @@ public final class AiPanel {
         window.removeView(historyOverlay);
         historyOverlay = null;
         historyDrawer = null;
+        historyEntries = null;
+        historyGeneration = null;
+        historyQuery = "";
         manage = null;
         body.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         history.requestFocus();
@@ -1235,7 +1615,7 @@ public final class AiPanel {
         showStatus("", false);
         hideKeyboard(window.findFocus());
         chat.setVisibility(View.GONE);
-        conversation.setText("API 设置");
+        updateTitle();
         Settings saved = store.settings();
         config = column();
         body.addView(config, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -1483,6 +1863,7 @@ public final class AiPanel {
         chat.setVisibility(View.VISIBLE);
         window.requestFocus();
         updateTitle();
+        requestAiTitleIfNeeded(selected);
         refreshActions();
     }
 
@@ -1802,6 +2183,7 @@ public final class AiPanel {
             store.selected = windowOwner.selected;
             convo.parentId = original.id;
             convo.branchAction = "重新生成";
+            store.assignBranchIndex(convo);
             for (int i = 0; i < until; i++) {
                 Turn source = original.turns.get(i);
                 Turn copy = new Turn(source.prompt);
@@ -2012,6 +2394,7 @@ public final class AiPanel {
         refreshTurns(selected == pending.convo && followTail);
         refreshActions();
         if (!saved) showStatus("对话保存失败", true);
+        else if (!"已中断".equals(state)) requestAiTitleIfNeeded(pending.convo);
     }
 
     private void saveIndex() {
@@ -2246,6 +2629,7 @@ public final class AiPanel {
             thinkingToggle.setGravity(Gravity.CENTER_VERTICAL);
             thinkingToggle.setFocusable(true);
             ripple(thinkingToggle, Color.TRANSPARENT);
+            hand(thinkingToggle);
             thinkingBox.addView(thinkingToggle, full(-2));
             reasoning = label("", 13, theme.muted);
             reasoning.setTextIsSelectable(true);
@@ -2343,6 +2727,58 @@ public final class AiPanel {
         }
     }
 
+    /** Drawn fork glyph followed by a numeric branch path or child count. */
+    private final class ForkBadge extends View {
+        private final String value;
+        private final boolean branch;
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        ForkBadge(String value, boolean branch) {
+            super(host);
+            this.value = value;
+            this.branch = branch;
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            fill.setStyle(Paint.Style.FILL);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
+            text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            text.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 11,
+                    getResources().getDisplayMetrics()));
+            text.setTextAlign(Paint.Align.LEFT);
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int desired = Math.round(dp(19) + text.measureText(value) + dp(10));
+            setMeasuredDimension(resolveSize(desired, widthSpec), resolveSize(dp(24), heightSpec));
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float width = getWidth(), height = getHeight(), centerY = height / 2f;
+            float radius = height / 2f;
+            fill.setColor(branch ? theme.accentSoft : theme.control);
+            stroke.setColor(branch ? theme.accent : theme.line);
+            stroke.setStrokeWidth(Math.max(dp(1), 1));
+            float inset = stroke.getStrokeWidth() / 2f;
+            canvas.drawRoundRect(inset, inset, width - inset, height - inset, radius, radius, fill);
+            canvas.drawRoundRect(inset, inset, width - inset, height - inset, radius, radius, stroke);
+            stroke.setColor(branch ? theme.onAccentSoft : theme.muted);
+            stroke.setStrokeWidth(dp(1.65f));
+            float x = dp(9), joinY = centerY + dp(.5f);
+            canvas.drawLine(x, centerY + dp(5), x, joinY, stroke);
+            canvas.drawLine(x, joinY, x - dp(3.5f), centerY - dp(4), stroke);
+            canvas.drawLine(x, joinY, x + dp(3.5f), centerY - dp(4), stroke);
+            fill.setColor(branch ? theme.onAccentSoft : theme.muted);
+            canvas.drawCircle(x - dp(3.5f), centerY - dp(4), dp(1.2f), fill);
+            canvas.drawCircle(x + dp(3.5f), centerY - dp(4), dp(1.2f), fill);
+            text.setColor(branch ? theme.onAccentSoft : theme.muted);
+            Paint.FontMetrics metrics = text.getFontMetrics();
+            canvas.drawText(value, dp(19), centerY - (metrics.ascent + metrics.descent) / 2f, text);
+        }
+    }
+
     private final class Mark extends Button {
         enum Icon { CLOSE, HISTORY, ADD, MORE, API, SEND, STOP, BACK, UP, DOWN }
         private Icon type;
@@ -2358,6 +2794,10 @@ public final class AiPanel {
             setMinWidth(0);
             setStateListAnimator(null);
             setFocusable(true);
+        }
+
+        @Override public PointerIcon onResolvePointerIcon(MotionEvent event, int pointerIndex) {
+            return isEnabled() ? handPointer() : defaultPointer();
         }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -2468,6 +2908,7 @@ public final class AiPanel {
             button.setBackgroundTintList(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[]{}},
                     new int[]{theme.muted, theme.accent}));
         } else ripple(button, Color.TRANSPARENT);
+        hand(button);
         button.setOnClickListener(action);
         return button;
     }
@@ -2506,6 +2947,13 @@ public final class AiPanel {
     private static LinearLayout.LayoutParams full(int height) { return new LinearLayout.LayoutParams(-1, height); }
     private static float clamp(float value) { return Math.min(1f, Math.max(0, value)); }
     private int dp(int value) { return theme.dp(root, value); }
+    private float dp(float value) { return value * root.getResources().getDisplayMetrics().density; }
+    private PointerIcon defaultPointer() { return PointerIcon.getSystemIcon(host, PointerIcon.TYPE_DEFAULT); }
+    private PointerIcon handPointer() { return PointerIcon.getSystemIcon(host, PointerIcon.TYPE_HAND); }
+    private <T extends View> T hand(T view) {
+        view.setPointerIcon(handPointer());
+        return view;
+    }
 
     private void hideKeyboard(View focus) {
         if (!(focus instanceof EditText)) return;

@@ -2,7 +2,6 @@ package com.dayu.crunner;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.icu.text.BreakIterator;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.AtomicFile;
@@ -19,6 +18,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Locale;
@@ -34,7 +35,7 @@ final class AiChatStore {
     static final int MAX_TURNS = 80;
     static final int MAX_INPUT = 24_000;
     private static final String DEFAULT_TITLE = "新对话";
-    private static final int MAX_AUTO_TITLE = 40;
+    private static final String DEFAULT_BRANCH_TITLE = "新旁聊";
     private static final Comparator<Conversation> NEWEST_FIRST =
             Comparator.comparingLong((Conversation convo) -> convo.updatedAt).reversed();
     private static final Comparator<Conversation> HISTORY_FIRST =
@@ -63,6 +64,12 @@ final class AiChatStore {
         String branchSelection = "";
         String draft = "";
         String endpoint = "";
+        String titleSummary = "";
+        String titleFingerprint = "";
+        int branchIndex;
+        int titleRequestGeneration;
+        String titlePendingFingerprint = "";
+        AiChatClient.Request titleRequest;
         ArrayList<Turn> turns;
 
         Conversation(String id, String title, boolean manuallyNamed, long updatedAt) {
@@ -110,14 +117,13 @@ final class AiChatStore {
                 convo.parentId = item.optString("parentId", "");
                 convo.branchAction = item.optString("branchAction", "");
                 convo.branchSelection = item.optString("branchSelection", "");
+                convo.titleSummary = item.optString("titleSummary", "");
+                convo.titleFingerprint = item.optString("titleFingerprint", "");
+                convo.branchIndex = item.optInt("branchIndex", 0);
                 if (convo.updatedAt < 0) {
                     File file = conversationFile(convo).getBaseFile();
                     long backupModified = new File(file.getPath() + ".bak").lastModified();
                     convo.updatedAt = backupModified > 0 ? backupModified : file.lastModified();
-                    migrated = true;
-                }
-                if (!convo.manuallyNamed && DEFAULT_TITLE.equals(convo.title) && recoverAutoName(convo)) {
-                    convo.updatedAt = Math.max(convo.updatedAt, conversationFile(convo).getBaseFile().lastModified());
                     migrated = true;
                 }
                 if (!item.has("manuallyNamed")) migrated = true;
@@ -129,6 +135,7 @@ final class AiChatStore {
         conversations.sort(NEWEST_FIRST);
         if (conversations.isEmpty()) add();
         else if (selected == null) selected = conversations.get(0);
+        if (assignMissingBranchIndexes()) migrated = true;
         if (migrated) saveIndex();
     }
 
@@ -141,11 +148,12 @@ final class AiChatStore {
     }
 
     Conversation createBranch(Conversation source, String action, String selection) {
-        Conversation branch = add(DEFAULT_TITLE, false);
+        Conversation branch = add(DEFAULT_BRANCH_TITLE, false);
         branch.parentId = source == null ? "" : source.id;
         branch.branchAction = action == null ? "" : action.trim();
         branch.branchSelection = selection == null ? "" : selection.substring(0, Math.min(selection.length(), MAX_INPUT));
         branch.endpoint = source == null ? "" : source.endpoint;
+        assignBranchIndex(branch);
         if (source != null && source.turns != null) {
             for (Turn sourceTurn : source.turns) {
                 if (!sourceTurn.complete) continue;
@@ -157,8 +165,34 @@ final class AiChatStore {
                 branch.turns.add(copy);
             }
         }
-        autoName(branch);
         return branch;
+    }
+
+    private boolean assignMissingBranchIndexes() {
+        boolean changed = false;
+        for (Conversation branch : conversations) {
+            if (branch.parentId.isEmpty() || branch.branchIndex > 0) continue;
+            int next = 1;
+            for (Conversation sibling : conversations) {
+                if (sibling != branch && branch.parentId.equals(sibling.parentId)) {
+                    next = Math.max(next, sibling.branchIndex + 1);
+                }
+            }
+            branch.branchIndex = next;
+            changed = true;
+        }
+        return changed;
+    }
+
+    void assignBranchIndex(Conversation branch) {
+        if (branch == null || branch.parentId.isEmpty() || branch.branchIndex > 0) return;
+        int next = 1;
+        for (Conversation sibling : conversations) {
+            if (sibling != branch && branch.parentId.equals(sibling.parentId)) {
+                next = Math.max(next, sibling.branchIndex + 1);
+            }
+        }
+        branch.branchIndex = next;
     }
 
     Conversation find(String id) {
@@ -191,7 +225,10 @@ final class AiChatStore {
         result.add(parent);
         ArrayList<Conversation> children = new ArrayList<>();
         for (Conversation convo : conversations) if (parent.id.equals(convo.parentId)) children.add(convo);
-        children.sort(NEWEST_FIRST);
+        children.sort((left, right) -> {
+            int index = Integer.compare(left.branchIndex, right.branchIndex);
+            return index != 0 ? index : Long.compare(right.updatedAt, left.updatedAt);
+        });
         for (Conversation child : children) appendHistoryFamily(result, child);
     }
 
@@ -269,21 +306,24 @@ final class AiChatStore {
     boolean rename(Conversation convo, String title) {
         String previousTitle = convo.title;
         boolean wasManuallyNamed = convo.manuallyNamed;
+        String previousSummary = convo.titleSummary;
+        String previousFingerprint = convo.titleFingerprint;
         convo.title = title;
         convo.manuallyNamed = true;
+        convo.titleSummary = "";
+        convo.titleFingerprint = "";
+        convo.titleRequestGeneration++;
         if (saveUpdatedIndex(convo)) return true;
         convo.title = previousTitle;
         convo.manuallyNamed = wasManuallyNamed;
+        convo.titleSummary = previousSummary;
+        convo.titleFingerprint = previousFingerprint;
         return false;
     }
 
     boolean saveActivity(Conversation convo) {
         if (!save(convo)) return false;
-        String previousTitle = convo.title;
-        autoName(convo);
-        if (saveUpdatedIndex(convo)) return true;
-        convo.title = previousTitle;
-        return false;
+        return saveUpdatedIndex(convo);
     }
 
     private boolean saveUpdatedIndex(Conversation convo) {
@@ -305,7 +345,9 @@ final class AiChatStore {
                 array.put(new JSONObject().put("id", convo.id).put("title", convo.title)
                         .put("manuallyNamed", convo.manuallyNamed).put("updatedAt", convo.updatedAt)
                         .put("parentId", convo.parentId).put("branchAction", convo.branchAction)
-                        .put("pinned", convo.pinned));
+                        .put("branchIndex", convo.branchIndex).put("pinned", convo.pinned)
+                        .put("titleSummary", convo.titleSummary)
+                        .put("titleFingerprint", convo.titleFingerprint));
             }
             return prefs.edit().putString("conversations", array.toString())
                     .putString("selected", selected.id).commit();
@@ -314,54 +356,54 @@ final class AiChatStore {
         }
     }
 
-    void autoName(Conversation convo) {
-        if (convo.manuallyNamed) return;
-        if (!convo.branchAction.isEmpty()) {
-            String selected = automaticTitle(convo.branchSelection);
-            convo.title = "旁聊 · " + convo.branchAction + (DEFAULT_TITLE.equals(selected) ? "" : " · " + selected);
-            return;
-        }
-        if (convo.turns == null || convo.turns.isEmpty()) return;
-        convo.title = automaticTitle(convo.turns.get(0).prompt);
+    boolean needsAiTitle(Conversation convo) {
+        if (convo == null || convo.manuallyNamed || convo.turns == null || convo.turns.isEmpty()) return false;
+        return !titleFingerprint(convo).equals(convo.titleFingerprint);
     }
 
-    private boolean recoverAutoName(Conversation convo) {
+    /** Fingerprints visible dialogue content and branch context, never a draft or UI state. */
+    String titleFingerprint(Conversation convo) {
+        if (convo == null || convo.turns == null || convo.turns.isEmpty()) return "";
         try {
-            JSONArray turns = readContent(conversationFile(convo)).getJSONArray("turns");
-            if (turns.length() > 0) {
-                if (convo.branchAction.isEmpty()) convo.title = automaticTitle(turns.getJSONObject(0).getString("prompt"));
-                else convo.title = "旁聊 · " + convo.branchAction;
-                return !DEFAULT_TITLE.equals(convo.title);
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digestText(digest, convo.branchAction);
+            digestText(digest, convo.branchSelection);
+            for (Turn turn : convo.turns) {
+                digestText(digest, turn.prompt);
+                digestText(digest, turn.reply);
             }
-        } catch (JSONException | IOException ignored) {}
-        return false;
+            byte[] bytes = digest.digest();
+            StringBuilder value = new StringBuilder(bytes.length * 2);
+            for (byte item : bytes) value.append(String.format(Locale.ROOT, "%02x", item & 255));
+            return value.toString();
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
     }
 
-    private static String automaticTitle(String prompt) {
-        StringBuilder normalized = new StringBuilder();
-        boolean spacePending = false;
-        for (int i = 0; i < prompt.length(); ) {
-            int codePoint = prompt.codePointAt(i);
-            i += Character.charCount(codePoint);
-            if (Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint) || codePoint == 0x85) {
-                spacePending = normalized.length() > 0;
-            } else {
-                if (spacePending) normalized.append(' ');
-                normalized.appendCodePoint(codePoint);
-                spacePending = false;
-            }
-        }
-        if (normalized.length() == 0) return DEFAULT_TITLE;
-        String title = normalized.toString();
-        if (title.length() <= MAX_AUTO_TITLE) return title;
-        BreakIterator characters = BreakIterator.getCharacterInstance(Locale.ROOT);
-        characters.setText(title);
-        int end = characters.first();
-        for (int i = 0; i < MAX_AUTO_TITLE; i++) {
-            end = characters.next();
-            if (end == BreakIterator.DONE || end == title.length()) return title;
-        }
-        return title.substring(0, end).trim();
+    private static void digestText(MessageDigest digest, String value) {
+        byte[] bytes = value == null ? new byte[0] : value.getBytes(StandardCharsets.UTF_8);
+        digest.update((byte) (bytes.length >>> 24));
+        digest.update((byte) (bytes.length >>> 16));
+        digest.update((byte) (bytes.length >>> 8));
+        digest.update((byte) bytes.length);
+        digest.update(bytes);
+    }
+
+    boolean applyAiTitle(Conversation convo, String title, String summary, int generation, String fingerprint) {
+        if (convo == null || convo.manuallyNamed || convo.titleRequestGeneration != generation
+                || !titleFingerprint(convo).equals(fingerprint)) return false;
+        String previousTitle = convo.title;
+        String previousSummary = convo.titleSummary;
+        String previousFingerprint = convo.titleFingerprint;
+        convo.title = title;
+        convo.titleSummary = summary;
+        convo.titleFingerprint = fingerprint;
+        if (saveIndex()) return true;
+        convo.title = previousTitle;
+        convo.titleSummary = previousSummary;
+        convo.titleFingerprint = previousFingerprint;
+        return false;
     }
 
     boolean load(Conversation convo) {
