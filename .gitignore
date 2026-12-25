@@ -1,0 +1,11 @@
+.gradle/
+.gradle-user-home/
+.idea/
+**/build/
+local.properties
+.externalNativeBuild/
+.cxx/
+*.iml
+*.log
+PI-REPORT*.md
+PI-TASK*.md

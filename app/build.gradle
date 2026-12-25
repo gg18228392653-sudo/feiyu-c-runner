@@ -1,0 +1,35 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.dayu.crunner'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.dayu.crunner'
+        minSdk 26
+        targetSdk 34
+        versionCode 14
+        versionName '1.9.2'
+    }
+
+    packagingOptions {
+        jniLibs {
+            // libtcc.so is launched as a file from nativeLibraryDir.
+            useLegacyPackaging = true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.fork = true
+    def windows = System.getProperty('os.name').startsWith('Windows')
+    options.forkOptions.executable = new File(System.getProperty('java.home'), windows ? 'bin/javac.exe' : 'bin/javac').absolutePath
+}
