@@ -13,6 +13,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.drawable.StateListDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
@@ -40,7 +41,6 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 
 import com.dayu.crunner.AiChatStore.Conversation;
@@ -59,7 +59,6 @@ import java.nio.charset.StandardCharsets;
 import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Date;
-import java.util.function.Consumer;
 import java.security.GeneralSecurityException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
@@ -89,7 +88,7 @@ public final class AiPanel {
     private final WorkspaceTheme theme;
     private final AiChatStore store;
     private final SharedPreferences geometry;
-    private final Consumer<String> insertCode;
+    private final AgentCodeAccess codeAccess;
     private final String agentPrompt;
     private final AiPanel windowOwner;
     private final boolean branchWindow;
@@ -110,10 +109,11 @@ public final class AiPanel {
     private Conversation selected;
     private boolean closing;
     private FrameLayout historyOverlay;
-    private LinearLayout body, chat, config, questionNav;
+    private LinearLayout body, chat, config, greetingPanel;
     private TextView status, conversation, branchBadge;
     private Button history, newConversation, manage, send;
     private Mark more;
+    private Button reasoningButton, agentToggle;
     private Mark previousQuestion, latestQuestion;
     private View historyDrawer;
     private LinearLayout historyEntries;
@@ -123,8 +123,11 @@ public final class AiPanel {
     private TurnAdapter adapter;
     private EditText composer, endpointInput, modelInput, keyInput;
     private EditText modelsUrlInput;
-    private Switch thinkingInput;
+    private EditText effortOptionsInput;
+    private LinearLayout modeRow;
+    private String selectedEffort = "off";
     private TextView settingsStatus;
+    private TextView greeting;
     private AiChatClient.Request modelsRequest, testRequest;
     private long settingsGeneration;
     private View restoreFocus;
@@ -137,6 +140,7 @@ public final class AiPanel {
     private int resizeLeft, resizeTop;
     private boolean resizeFromLeft, resizeFromRight, resizeFromTop, resizeFromBottom;
     private boolean followTail = true;
+    private boolean agentMode;
     private boolean adjustingTail;
     private boolean navigating;
     private int navigationTarget = -1;
@@ -184,11 +188,30 @@ public final class AiPanel {
         }
     }
 
-    public AiPanel(Activity host, FrameLayout root, WorkspaceTheme theme, Consumer<String> insertCode) {
-        this(host, root, theme, insertCode, new AiChatStore(host), null, null, false);
+    interface AgentCodeAccess {
+        String currentSource();
+        String fileName();
+        long revision();
+        boolean apply(String expectedSource, long expectedRevision, String updatedSource);
+        void insert(String code);
     }
 
-    private AiPanel(Activity host, FrameLayout root, WorkspaceTheme theme, Consumer<String> insertCode,
+    private static final class SourceSnapshot {
+        final String fileName, source;
+        final long revision;
+
+        SourceSnapshot(AgentCodeAccess access) {
+            fileName = access.fileName();
+            source = access.currentSource();
+            revision = access.revision();
+        }
+    }
+
+    public AiPanel(Activity host, FrameLayout root, WorkspaceTheme theme, AgentCodeAccess codeAccess) {
+        this(host, root, theme, codeAccess, new AiChatStore(host), null, null, false);
+    }
+
+    private AiPanel(Activity host, FrameLayout root, WorkspaceTheme theme, AgentCodeAccess codeAccess,
                     AiChatStore store, Conversation initialConversation, AiPanel owner, boolean branchWindow) {
         this.host = host;
         this.root = root;
@@ -201,7 +224,7 @@ public final class AiPanel {
         this.geometryPrefix = branchWindow && initialConversation != null
                 ? "branch_" + initialConversation.id + "_" : "";
         geometry = host.getSharedPreferences("ai_geometry", Context.MODE_PRIVATE);
-        this.insertCode = insertCode;
+        this.codeAccess = codeAccess;
         this.agentPrompt = loadAgentPrompt(host);
         desiredWidth = branchWindow ? dp(340) : dp(geometry.getInt("width_dp", 0));
         desiredHeight = branchWindow ? dp(320) : dp(geometry.getInt("height_dp", 0));
@@ -260,7 +283,7 @@ public final class AiPanel {
                 return panel;
             }
         }
-        AiPanel panel = new AiPanel(host, root, theme, insertCode, store, branch, this, true);
+        AiPanel panel = new AiPanel(host, root, theme, codeAccess, store, branch, this, true);
         branchWindows.add(panel);
         panel.show();
         return panel;
@@ -347,6 +370,7 @@ public final class AiPanel {
         body.setPointerIcon(defaultPointer());
         window.addView(body, new FrameLayout.LayoutParams(-1, -1));
         LinearLayout bar = row();
+        bar.setPadding(dp(5), 0, dp(5), 0);
         titleBar = bar;
         bar.setBackgroundColor(theme.floatingBar);
         body.addView(bar, full(dp(56)));
@@ -401,14 +425,11 @@ public final class AiPanel {
         FrameLayout reading = new FrameLayout(host);
         reading.setPointerIcon(defaultPointer());
         chat.addView(reading, new LinearLayout.LayoutParams(-1, 0, 1));
-        View empty = new EmptyMark();
-        empty.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        reading.addView(empty, new FrameLayout.LayoutParams(dp(48), dp(36), Gravity.CENTER));
         list = new ListView(host);
         list.setPointerIcon(defaultPointer());
         list.setDivider(null);
         list.setClipToPadding(false);
-        list.setPadding(dp(12), dp(6), dp(12), dp(4));
+        list.setPadding(dp(12), dp(6), dp(56), dp(4));
         list.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         list.setSelector(android.R.color.transparent);
         adapter = new TurnAdapter();
@@ -473,7 +494,21 @@ public final class AiPanel {
             return false;
         });
         reading.addView(list, new FrameLayout.LayoutParams(-1, -1));
-        list.setEmptyView(empty);
+        greetingPanel = column();
+        greetingPanel.setGravity(Gravity.CENTER);
+        greetingPanel.setPadding(dp(24), dp(16), dp(24), dp(20));
+        greetingPanel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        View fishMark = new EmptyMark();
+        greetingPanel.addView(fishMark, new LinearLayout.LayoutParams(dp(72), dp(54)));
+        greeting = label("", 15, theme.muted);
+        greeting.setGravity(Gravity.CENTER);
+        greeting.setLineSpacing(dp(3), 1f);
+        LinearLayout.LayoutParams greetingText = new LinearLayout.LayoutParams(-1, -2);
+        greetingText.topMargin = dp(12);
+        greetingPanel.addView(greeting, greetingText);
+        FrameLayout.LayoutParams greetingPosition = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+        greetingPosition.setMargins(dp(8), dp(8), dp(8), dp(8));
+        reading.addView(greetingPanel, greetingPosition);
 
         status = label("", 12, theme.muted);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -488,16 +523,19 @@ public final class AiPanel {
         inputRow.setBackgroundColor(theme.floatingBar);
         LinearLayout.LayoutParams inputParams = full(-2);
         chat.addView(inputRow, inputParams);
-        questionNav = column();
-        questionNav.setGravity(Gravity.CENTER);
-        questionNav.setBackground(theme.surface(questionNav, theme.floating, theme.hairline, 12));
-        previousQuestion = icon(Mark.Icon.UP, "向上跳转", v -> navigatePreviousQuestion());
-        latestQuestion = icon(Mark.Icon.DOWN, "向下跳转到最新", v -> resumeTail());
-        questionNav.addView(previousQuestion, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        questionNav.addView(latestQuestion, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        FrameLayout.LayoutParams questionNavParams = new FrameLayout.LayoutParams(dp(48), dp(96), Gravity.RIGHT | Gravity.BOTTOM);
+        latestQuestion = icon(Mark.Icon.DOWN, "回到底部", v -> resumeTail());
+        latestQuestion.setBackground(theme.interactive(latestQuestion, theme.floating, theme.line, 24));
+        latestQuestion.setElevation(dp(2));
+        latestQuestion.setVisibility(View.GONE);
+        FrameLayout.LayoutParams questionNavParams = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.RIGHT | Gravity.BOTTOM);
         questionNavParams.setMargins(0, 0, dp(8), dp(8));
-        reading.addView(questionNav, questionNavParams);
+        reading.addView(latestQuestion, questionNavParams);
+        previousQuestion = icon(Mark.Icon.UP, "上一条", v -> navigatePreviousQuestion());
+        previousQuestion.setBackground(theme.interactive(previousQuestion, theme.floating, theme.line, 24));
+        previousQuestion.setVisibility(View.GONE);
+        FrameLayout.LayoutParams previousParams = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.RIGHT | Gravity.TOP);
+        previousParams.setMargins(0, dp(8), dp(8), 0);
+        reading.addView(previousQuestion, previousParams);
         composer = field(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, AiChatStore.MAX_INPUT);
         composer.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
@@ -525,6 +563,32 @@ public final class AiPanel {
             if (active == null) start(null);
             return true;
         });
+        modeRow = row();
+        modeRow.setGravity(Gravity.CENTER_VERTICAL);
+        modeRow.setPadding(dp(8), dp(2), dp(8), dp(2));
+        modeRow.setBackgroundColor(theme.floatingBar);
+        LinearLayout.LayoutParams modeParams = full(dp(42));
+        modeParams.setMargins(0, dp(1), 0, 0);
+        chat.addView(modeRow, modeParams);
+        agentToggle = button("Agent", false, v -> {
+            agentMode = !agentMode;
+            updateModeButtons();
+            refreshActions();
+        });
+        agentToggle.setContentDescription("切换 Agent 模式");
+        LinearLayout.LayoutParams agentSize = new LinearLayout.LayoutParams(-2, dp(36));
+        agentSize.setMarginEnd(dp(6));
+        modeRow.addView(agentToggle, agentSize);
+        reasoningButton = button("思考 off", false, v -> chooseReasoningEffort(reasoningButton));
+        reasoningButton.setContentDescription("选择思考强度");
+        modeRow.addView(reasoningButton, new LinearLayout.LayoutParams(-2, dp(36)));
+        TextView modeNote = label("代码修改需确认", 11, theme.muted);
+        LinearLayout.LayoutParams noteSize = new LinearLayout.LayoutParams(0, -2, 1);
+        noteSize.gravity = Gravity.RIGHT | Gravity.CENTER_VERTICAL;
+        modeRow.addView(modeNote, noteSize);
+        Settings currentSettings = store.settings();
+        selectedEffort = currentSettings.reasoningEffort;
+        updateModeButtons();
         send = icon(Mark.Icon.SEND, "发送", v -> {
             if (active == null) start(null);
             else finishActive("已停止", false);
@@ -539,6 +603,19 @@ public final class AiPanel {
         if (branchWindow || newConversation == null) return;
         history.setVisibility(View.VISIBLE);
         newConversation.setVisibility(View.VISIBLE);
+        more.setVisibility(View.VISIBLE);
+        if (configuring) {
+            history.setVisibility(View.GONE);
+            newConversation.setVisibility(View.GONE);
+            more.setVisibility(View.GONE);
+            setIcon((Mark) history, Mark.Icon.BACK, "退出 API 设置");
+            history.setVisibility(View.VISIBLE);
+            history.setOnClickListener(v -> leaveSettings());
+        } else {
+            setIcon((Mark) history, Mark.Icon.HISTORY, "选择对话");
+            history.setOnClickListener(v -> showHistory());
+            newConversation.setVisibility(View.VISIBLE);
+        }
     }
 
     private void showMoreMenu(View anchor) {
@@ -827,6 +904,7 @@ public final class AiPanel {
         loadingDraft = false;
         composer.setEnabled(loaded);
         updateTitle();
+        updateGreeting();
         requestAiTitleIfNeeded(selected);
         refreshTurns(tail);
         showStatus(loaded ? "" : "对话读取失败", true);
@@ -845,11 +923,20 @@ public final class AiPanel {
         boolean branch = store.isBranch(selected);
         String path = branch ? branchPath(selected) : "";
         branchBadge.setVisibility(branch ? View.VISIBLE : View.GONE);
-        if (branch) branchBadge.setText("旁聊 " + path);
+        if (branch) branchBadge.setText("⟦" + path + "⟧");
         conversation.setText(title);
         conversation.setContentDescription(branch ? "旁聊 " + path + "：" + title : title);
         conversation.setTooltipText(selected.titleSummary == null || selected.titleSummary.isEmpty()
                 ? null : selected.titleSummary);
+    }
+
+    private void updateGreeting() {
+        if (greeting == null || selected == null) return;
+        boolean empty = loaded && selected.turns.isEmpty() && selected.draft.trim().isEmpty();
+        greeting.setText(branchWindow
+                ? "这段旁聊由我陪你接着看。\n把想法写下来，我们一起整理。"
+                : "嗨，我是大肥鱼。\nC 代码、报错和想法都可以发给我。\n先从你现在想做的事开始吧。");
+        greetingPanel.setVisibility(empty ? View.VISIBLE : View.GONE);
     }
 
     private String branchPath(Conversation branch) {
@@ -1179,17 +1266,6 @@ public final class AiPanel {
         historyEntries = entries;
         historyGeneration = generation;
         historyQuery = "";
-        Button add = button("＋  新建对话", false, v -> {
-            addConversation();
-            if (historyOverlay != null) filterHistory(store.historyOrder(), search.getText().toString(), entries, generation);
-        });
-        add.setContentDescription("新建对话");
-        add.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        add.setTextColor(theme.onAccentSoft);
-        add.setBackground(theme.interactive(add, theme.accentSoft, theme.accent, 12));
-        LinearLayout.LayoutParams addParams = full(dp(48));
-        addParams.setMargins(dp(10), dp(8), dp(10), dp(10));
-        drawer.addView(add, addParams);
         Runnable[] searchTask = {null};
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -1260,7 +1336,6 @@ public final class AiPanel {
         boolean isSelected = entry == selected;
         boolean isBranch = store.isBranch(entry);
         String path = isBranch ? branchPath(entry) : "";
-        int branches = directBranchCount(entry);
         LinearLayout item = row();
         int depth = historyDepth(entry);
         item.setPadding(dp(8 + Math.min(4, depth) * 10), dp(5), dp(4), dp(5));
@@ -1268,10 +1343,17 @@ public final class AiPanel {
         item.setFocusable(true);
         item.setSelected(isSelected);
         hand(item);
-        if (isBranch || branches > 0) {
-            ForkBadge badge = new ForkBadge(isBranch ? path : String.valueOf(branches), isBranch);
-            LinearLayout.LayoutParams badgeSize = new LinearLayout.LayoutParams(-2, dp(26));
-            badgeSize.setMarginEnd(dp(8));
+        if (isBranch) {
+            TextView badge = label("⟦" + path + "⟧", 12, theme.onAccentSoft);
+            badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            badge.setSingleLine(true);
+            badge.setMaxWidth(dp(82));
+            badge.setEllipsize(TextUtils.TruncateAt.START);
+            badge.setGravity(Gravity.CENTER);
+            badge.setPadding(dp(6), 0, dp(6), 0);
+            badge.setBackground(theme.surface(badge, theme.accentSoft, 0, 8));
+            LinearLayout.LayoutParams badgeSize = new LinearLayout.LayoutParams(-2, dp(25));
+            badgeSize.setMarginEnd(dp(9));
             item.addView(badge, badgeSize);
         }
         LinearLayout text = column();
@@ -1285,8 +1367,7 @@ public final class AiPanel {
         date.setSingleLine(true);
         date.setEllipsize(TextUtils.TruncateAt.END);
         text.addView(date, full(-2));
-        String branchLabel = isBranch ? "旁聊 " + path + (entry.branchAction.isEmpty() ? "" : "，" + entry.branchAction)
-                : branches > 0 ? "主对话，含 " + branches + " 条旁聊" : "主对话";
+        String branchLabel = isBranch ? "旁聊 ⟦" + path + "⟧" : "主对话";
         item.setContentDescription(branchLabel + "，" + entry.title + "，" + (isBranch ? detail : stamp)
                 + (entry.pinned ? "，已置顶" : ""));
         item.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
@@ -1296,9 +1377,6 @@ public final class AiPanel {
         item.addView(options, new LinearLayout.LayoutParams(dp(40), dp(44)));
         item.setOnClickListener(v -> switchToConversation(entry));
         attachEntryContext(item, entry);
-        attachEntryContext(text, entry);
-        attachEntryContext(name, entry);
-        attachEntryContext(date, entry);
         attachEntryContext(options, entry);
         entries.addView(item, full(-2));
     }
@@ -1537,8 +1615,17 @@ public final class AiPanel {
         }
         if (loaded && selected.turns.isEmpty() && selected.draft.trim().isEmpty()
                 && !selected.manuallyNamed) return;
+        Conversation existingEmpty = store.findEmptyConversation();
+        if (existingEmpty != null) {
+            selected = existingEmpty;
+            store.selected = existingEmpty;
+            bindConversation(true);
+            closeHistory();
+            return;
+        }
         saveCurrent();
         selected = store.add();
+        store.removeDuplicateEmptyConversations(selected);
         if (!branchWindow) store.selected = selected;
         bindConversation(true);
         saveIndex();
@@ -1610,11 +1697,15 @@ public final class AiPanel {
 
     private void settings() {
         if (branchWindow || configuring) return;
+        saveCurrent();
         closeHistory();
         configuring = true;
         showStatus("", false);
         hideKeyboard(window.findFocus());
         chat.setVisibility(View.GONE);
+        updateToolbarActions(titleBar.getWidth());
+        newConversation.setVisibility(View.GONE);
+        more.setVisibility(View.GONE);
         updateTitle();
         Settings saved = store.settings();
         config = column();
@@ -1675,25 +1766,17 @@ public final class AiPanel {
             }
             @Override public void afterTextChanged(Editable e) {}
         });
-        LinearLayout thinkingRow = row();
-        thinkingRow.setGravity(Gravity.CENTER_VERTICAL);
-        thinkingRow.setPadding(dp(12), dp(10), dp(12), dp(10));
-        thinkingRow.setBackground(theme.surface(thinkingRow, theme.accentSoft, theme.accent, 12));
-        TextView thinkingLabel = label("深度思考", 13, theme.text);
-        thinkingLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        thinkingRow.addView(thinkingLabel, new LinearLayout.LayoutParams(0, -2, 1));
-        thinkingInput = new Switch(host);
-        thinkingInput.setText("开启");
-        thinkingInput.setChecked(host.getSharedPreferences("ai_chat", Context.MODE_PRIVATE)
-                .getBoolean("deep_thinking", false));
-        thinkingInput.setThumbTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{theme.accent, theme.muted}));
-        thinkingInput.setTrackTintList(new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{theme.accent, theme.line}));
-        thinkingRow.addView(thinkingInput, new LinearLayout.LayoutParams(-2, -2));
-        fields.addView(thinkingRow, full(-2));
+        Settings effortSettings = store.settings();
+        selectedEffort = effortSettings.reasoningEffort;
+        if (!effortSettings.customEfforts) {
+            ArrayList<String> defaults = new ArrayList<>();
+            for (String value : new String[]{"off", "low", "medium", "high", "xhigh", "max"}) defaults.add(value);
+            effortOptionsInput = settingField(fields, "思考强度选项（逗号分隔）", InputType.TYPE_CLASS_TEXT, 256,
+                    String.join(", ", defaults), "off, low, medium, high, xhigh, max");
+        } else {
+        effortOptionsInput = settingField(fields, "思考强度选项（逗号分隔）", InputType.TYPE_CLASS_TEXT, 256,
+                String.join(", ", effortSettings.availableEfforts), "off, low, medium, high, xhigh, max");
+        }
         TextView configStatus = label("", 12, theme.muted);
         settingsStatus = configStatus;
         configStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -1807,22 +1890,23 @@ public final class AiPanel {
         modelInput.setEnabled(false);
         keyInput.setEnabled(false);
         modelsUrlInput.setEnabled(false);
-        thinkingInput.setEnabled(false);
+        effortOptionsInput.setEnabled(false);
         status.setTextColor(theme.muted);
         status.setText("保存中");
         final boolean modelsUrlAuto = modelsUrl.isEmpty() || Boolean.TRUE.equals(modelsUrlInput.getTag());
         final String savedModelsUrl = modelsUrlAuto ? defaultModelsUrl(endpoint) : modelsUrl;
-        final boolean deepThinking = thinkingInput.isChecked();
+        final String savedEffort = selectedEffort;
+        final ArrayList<String> savedEfforts = current.customEfforts
+                ? new ArrayList<>(current.availableEfforts) : new ArrayList<>();
         SETTINGS_IO.execute(() -> {
             boolean success;
-            try { success = store.saveSettings(endpoint, model, key); }
+            try { success = store.saveSettings(endpoint, model, key, savedEffort, savedEfforts, true); }
             catch (GeneralSecurityException | IOException | RuntimeException e) { success = false; }
             final boolean persisted = success;
             if (persisted) {
                 host.getSharedPreferences("ai_chat", Context.MODE_PRIVATE).edit()
                         .putString("models_url", savedModelsUrl)
-                        .putBoolean("models_url_auto", modelsUrlAuto)
-                        .putBoolean("deep_thinking", deepThinking).apply();
+                        .putBoolean("models_url_auto", modelsUrlAuto).apply();
             }
             main.post(() -> {
                 savingSettings = false;
@@ -1839,7 +1923,7 @@ public final class AiPanel {
                     modelInput.setEnabled(true);
                     keyInput.setEnabled(true);
                     modelsUrlInput.setEnabled(true);
-                    thinkingInput.setEnabled(true);
+                    effortOptionsInput.setEnabled(true);
                     status.setTextColor(theme.error);
                     status.setText("设置保存失败");
                 }
@@ -1858,9 +1942,11 @@ public final class AiPanel {
         config = null;
         endpointInput = modelInput = keyInput = null;
         modelsUrlInput = null;
-        thinkingInput = null;
+        effortOptionsInput = null;
         settingsStatus = null;
         chat.setVisibility(View.VISIBLE);
+        updateToolbarActions(titleBar.getWidth());
+        more.setVisibility(View.VISIBLE);
         window.requestFocus();
         updateTitle();
         requestAiTitleIfNeeded(selected);
@@ -2035,7 +2121,7 @@ public final class AiPanel {
             keyInput.requestFocus();
             return;
         }
-        final boolean thinking = thinkingInput.isChecked();
+        final String effort = selectedEffort;
         cancelSettingsRequests();
         final AiChatClient.Request request = new AiChatClient.Request();
         testRequest = request;
@@ -2047,7 +2133,7 @@ public final class AiPanel {
             String failure = null;
             try {
                 JSONArray messages = new JSONArray().put(new JSONObject().put("role", "user").put("content", "hi"));
-                AiChatClient.complete(endpoint, model, key, messages, thinking, request, new AiChatClient.Sink() {
+                AiChatClient.complete(endpoint, model, key, messages, effort, request, new AiChatClient.Sink() {
                     @Override public void text(String delta) {}
                 });
             } catch (AiChatClient.Failure e) { failure = requestFailure(e, endpoint, key); }
@@ -2134,6 +2220,7 @@ public final class AiPanel {
         int until = resubmit ? original.turns.indexOf(previous) : count;
         if (until < 0) return;
         String prompt = !resubmit ? composer.getText().toString().trim() : previous.prompt;
+        boolean agentRequest = agentMode && !resubmit && !branch;
         if (prompt.isEmpty()) return;
         if (!resubmit && count >= AiChatStore.MAX_TURNS) {
             showStatus("此对话的消息数量已达上限", true);
@@ -2149,9 +2236,14 @@ public final class AiPanel {
             showStatus("对话与当前 API 地址不匹配", true);
             return;
         }
+        SourceSnapshot snapshot = agentRequest ? new SourceSnapshot(codeAccess) : null;
         JSONArray history = new JSONArray();
         int from = until;
-        int characters = prompt.length() + agentPrompt.length();
+        int characters = prompt.length() + agentPrompt.length() + (snapshot == null ? 0 : snapshot.source.length());
+        if (characters > MAX_CONTEXT) {
+            showStatus("当前文件太大，无法随 Agent 请求发送", true);
+            return;
+        }
         while (from > 0) {
             Turn item = original.turns.get(from - 1);
             int length = item.prompt.length() + (item.complete ? item.reply.length() : 0);
@@ -2160,14 +2252,15 @@ public final class AiPanel {
             characters += length;
         }
         try {
-            history.put(message("system", agentPrompt));
+            String system = agentRequest ? AiAgentEdit.SYSTEM_PROMPT : agentPrompt;
+            history.put(message("system", system));
             for (int i = from; i < until; i++) {
                 Turn item = original.turns.get(i);
                 if (!item.complete) continue;
                 history.put(message("user", item.prompt));
                 if (!item.reply.isEmpty()) history.put(message("assistant", item.reply));
             }
-            history.put(message("user", prompt));
+            history.put(message("user", agentRequest ? AiAgentEdit.userMessage(snapshot.fileName, snapshot.source, prompt) : prompt));
         } catch (JSONException e) {
             showStatus("消息格式无效", true);
             return;
@@ -2195,9 +2288,8 @@ public final class AiPanel {
             }
         }
         Turn turn = new Turn(prompt);
-        boolean thinking = host.getSharedPreferences("ai_chat", Context.MODE_PRIVATE)
-                .getBoolean("deep_thinking", false);
-        turn.state = thinking ? "思考中" : "生成中";
+        String effort = selectedEffort;
+        turn.state = "off".equals(effort) ? "生成中" : "思考中";
         if (resubmit && !branch) convo.turns.set(until, turn);
         else convo.turns.add(turn);
         String originalDraft = convo.draft;
@@ -2232,7 +2324,7 @@ public final class AiPanel {
             loadingDraft = false;
         }
         showStatus("", false);
-        Pending pending = new Pending(convo, turn, resubmit && !branch ? previous : null, thinking);
+        Pending pending = new Pending(convo, turn, resubmit && !branch ? previous : null, effort, snapshot);
         if (branch) {
             targetPanel.startPending(pending, settings, history);
         } else {
@@ -2286,7 +2378,7 @@ public final class AiPanel {
             catch (GeneralSecurityException | IOException | RuntimeException e) {
                 throw new AiChatClient.Failure("密钥不可用，重新保存密钥");
             }
-            AiChatClient.complete(settings.endpoint, settings.model, key, history, pending.thinking,
+            AiChatClient.complete(settings.endpoint, settings.model, key, history, pending.effort,
                     pending.request, new AiChatClient.Sink() {
                         @Override public void text(String delta) { pending.append(delta); }
                         @Override public void reasoning(String delta) { pending.appendReasoning(delta); }
@@ -2306,18 +2398,21 @@ public final class AiPanel {
         final Conversation convo;
         final Turn turn;
         final Turn previous;
-        final boolean thinking;
+        final String effort;
+        final SourceSnapshot snapshot;
+        final StringBuilder patch = new StringBuilder();
         final AiChatClient.Request request = new AiChatClient.Request();
         final StringBuilder buffer = new StringBuilder();
         final StringBuilder reasoningBuffer = new StringBuilder();
         final Runnable flushUi = () -> flush(this, true);
         boolean queued, closed, dirty;
 
-        Pending(Conversation convo, Turn turn, Turn previous, boolean thinking) {
+        Pending(Conversation convo, Turn turn, Turn previous, String effort, SourceSnapshot snapshot) {
             this.convo = convo;
             this.turn = turn;
             this.previous = previous;
-            this.thinking = thinking;
+            this.effort = effort;
+            this.snapshot = snapshot;
         }
 
         synchronized void append(String text) {
@@ -2353,7 +2448,8 @@ public final class AiPanel {
         if (active != pending) return;
         String[] delta = pending.drain(false);
         if (delta[0].isEmpty() && delta[1].isEmpty()) return;
-        pending.turn.reply += delta[0];
+        if (pending.snapshot == null) pending.turn.reply += delta[0];
+        else pending.patch.append(delta[0]);
         pending.turn.reasoning += delta[1];
         pending.turn.state = pending.turn.reply.isEmpty() && !pending.turn.reasoning.isEmpty() ? "思考中" : "生成中";
         pending.dirty = true;
@@ -2371,7 +2467,18 @@ public final class AiPanel {
         Pending pending = active;
         if (pending == null) return;
         String[] remaining = pending.drain(true);
-        pending.turn.reply += remaining[0];
+        AiAgentEdit.Result plan = null;
+        if (pending.snapshot == null) pending.turn.reply += remaining[0];
+        else if (complete) {
+            pending.patch.append(remaining[0]);
+            try {
+                plan = AiAgentEdit.parseAndApply(pending.patch.toString(), pending.snapshot.source);
+                pending.turn.reply = plan.summary;
+            } catch (IllegalArgumentException invalid) {
+                state = "Agent 修改未生成：" + invalid.getMessage();
+                complete = false;
+            }
+        }
         pending.turn.reasoning += remaining[1];
         pending.turn.state = state;
         pending.turn.complete = complete;
@@ -2394,7 +2501,36 @@ public final class AiPanel {
         refreshTurns(selected == pending.convo && followTail);
         refreshActions();
         if (!saved) showStatus("对话保存失败", true);
-        else if (!"已中断".equals(state)) requestAiTitleIfNeeded(pending.convo);
+        else if (plan != null && selected == pending.convo && !configuring && isOpen()) {
+            showAgentPreview(plan, pending.snapshot);
+        }
+        else if (saved && pending.snapshot == null && !"已中断".equals(state)) requestAiTitleIfNeeded(pending.convo);
+    }
+
+    private void showAgentPreview(AiAgentEdit.Result plan, SourceSnapshot snapshot) {
+        if (codeAccess.revision() != snapshot.revision || !snapshot.fileName.equals(codeAccess.fileName())) {
+            showStatus("代码已变化，Agent 修改未应用", true);
+            return;
+        }
+        LinearLayout preview = column();
+        preview.setPadding(dp(20), dp(8), dp(20), dp(8));
+        TextView summary = label(plan.summary + "\n" + snapshot.fileName + " · " + plan.editCount + " 处改动", 14, theme.text);
+        summary.setPadding(0, 0, 0, dp(10));
+        preview.addView(summary, full(-2));
+        ScrollView scroll = new ScrollView(host);
+        TextView code = label(plan.source.isEmpty() ? "修改后文件为空" : plan.source, 13, theme.text);
+        code.setTypeface(Typeface.MONOSPACE);
+        code.setTextIsSelectable(true);
+        code.setPadding(dp(10), dp(8), dp(10), dp(8));
+        code.setBackground(theme.surface(code, theme.codeSurface, theme.hairline, 8));
+        scroll.addView(code);
+        preview.addView(scroll, full(dp(220)));
+        showDialog(new AlertDialog.Builder(themed()).setTitle("Agent 修改预览").setView(preview)
+                .setNegativeButton("取消", null).setPositiveButton("应用修改", (d, which) -> {
+                    boolean applied = snapshot.fileName.equals(codeAccess.fileName())
+                            && codeAccess.apply(snapshot.source, snapshot.revision, plan.source);
+                    showStatus(applied ? "Agent 修改已应用，可在编辑器撤销" : "代码已变化，Agent 修改未应用", !applied);
+                }));
     }
 
     private void saveIndex() {
@@ -2413,6 +2549,7 @@ public final class AiPanel {
         @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
             if (loadingDraft || !loaded) return;
             selected.draft = s.toString();
+            updateGreeting();
             main.removeCallbacks(saveDraft);
             main.postDelayed(saveDraft, 350);
             refreshActions();
@@ -2426,7 +2563,7 @@ public final class AiPanel {
         updateTitle();
         if (!branchWindow) {
             history.setEnabled(!configuring);
-            newConversation.setEnabled(!configuring);
+            newConversation.setEnabled(!savingSettings);
             more.setEnabled(!savingSettings);
         }
         setIcon(send, busy ? Mark.Icon.STOP : Mark.Icon.SEND,
@@ -2442,11 +2579,36 @@ public final class AiPanel {
         status.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
+    private void updateModeButtons() {
+        if (agentToggle != null) {
+            agentToggle.setText(agentMode ? "Agent 已开" : "Agent");
+            agentToggle.setBackground(theme.interactive(agentToggle,
+                    agentMode ? theme.accentSoft : Color.TRANSPARENT, theme.accent, 10));
+        }
+        if (reasoningButton != null) reasoningButton.setText("思考 " + selectedEffort);
+        host.getSharedPreferences("ai_chat", Context.MODE_PRIVATE).edit()
+                .putBoolean("agent_mode", agentMode).putString("reasoning_effort", selectedEffort).apply();
+    }
+
+    private void chooseReasoningEffort(View anchor) {
+        Settings settings = store.settings();
+        android.widget.PopupMenu menu = new android.widget.PopupMenu(host, anchor);
+        for (String effort : settings.availableEfforts) {
+            menu.getMenu().add(effort).setOnMenuItemClickListener(item -> {
+                selectedEffort = effort;
+                updateModeButtons();
+                return true;
+            });
+        }
+        menu.show();
+    }
+
     private void refreshTurns(boolean tail) {
         navigating = false;
         main.removeCallbacks(finishNavigation);
         if (tail) adjustingTail = true;
         adapter.notifyDataSetChanged();
+        updateGreeting();
         if (tail) {
             followTail = true;
             questionCursor = adapter.getCount() - 1;
@@ -2541,7 +2703,7 @@ public final class AiPanel {
     }
 
     private void refreshQuestionNav() {
-        if (questionNav == null || list == null || adapter == null) return;
+        if (previousQuestion == null || latestQuestion == null || list == null || adapter == null) return;
         int count = adapter.getCount();
         int visible = list.getChildCount();
         int first = list.getFirstVisiblePosition();
@@ -2551,21 +2713,10 @@ public final class AiPanel {
         boolean canUp = visible > 0 && (first > 0 || firstChild.getTop() < list.getPaddingTop() - dp(2));
         boolean canDown = visible > 0 && (last < count - 1
                 || lastChild.getBottom() > list.getHeight() - list.getPaddingBottom() + dp(2));
-        previousQuestion.setVisibility(canUp ? View.VISIBLE : View.GONE);
-        latestQuestion.setVisibility(canDown ? View.VISIBLE : View.GONE);
-        questionNav.setVisibility(canUp || canDown ? View.VISIBLE : View.GONE);
-        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) questionNav.getLayoutParams();
-        int navHeight = dp((canUp ? 48 : 0) + (canDown ? 48 : 0));
-        if (params.height != navHeight) {
-            params.height = navHeight;
-            questionNav.setLayoutParams(params);
-        }
-        int rightPadding = dp(count > 0 ? 64 : 12);
-        if (list.getPaddingRight() != rightPadding) {
-            list.setPadding(dp(12), dp(6), rightPadding, dp(4));
-        }
         previousQuestion.setEnabled(canUp);
         latestQuestion.setEnabled(canDown);
+        previousQuestion.setVisibility(canUp ? View.VISIBLE : View.GONE);
+        latestQuestion.setVisibility(canDown ? View.VISIBLE : View.GONE);
     }
 
     private final class TurnAdapter extends BaseAdapter {
@@ -2595,10 +2746,14 @@ public final class AiPanel {
                 }
             }
             @Override public void onInsert(String code) {
-                insertCode.accept(code);
+                codeAccess.insert(code);
                 android.widget.Toast.makeText(host, "已插入代码", android.widget.Toast.LENGTH_SHORT).show();
             }
             @Override public void onRegenerate() { if (!branchWindow && bound != null) start(bound); }
+            @Override public void onBranchFromReply() {
+                if (branchWindow || bound == null || !bound.complete) return;
+                openBranch("从回复分叉", bound.reply);
+            }
             @Override public void onBranch(String action, String selection) {
                 if (!branchWindow) openBranch(action, selection);
             }
@@ -2630,7 +2785,7 @@ public final class AiPanel {
             thinkingToggle.setFocusable(true);
             ripple(thinkingToggle, Color.TRANSPARENT);
             hand(thinkingToggle);
-            thinkingBox.addView(thinkingToggle, full(-2));
+        thinkingBox.addView(thinkingToggle, full(-2));
             reasoning = label("", 13, theme.muted);
             reasoning.setTextIsSelectable(true);
             reasoning.setLineSpacing(dp(2), 1f);
@@ -2662,8 +2817,8 @@ public final class AiPanel {
                     + (reasoningExpanded ? "  收起 ↑" : "  展开 ↓"));
             thinkingToggle.setContentDescription(reasoningExpanded ? "收起思考过程" : "展开思考过程");
             boolean finished = !generating && !"生成中".equals(turn.state) && !"思考中".equals(turn.state);
-            reply.bind(turn.reply, finished, !branchWindow && active == null && finished,
-                    branchWindow ? null : replyActions);
+             reply.bind(turn.reply, finished, !branchWindow && active == null && finished,
+                     branchWindow ? null : replyActions);
             reply.setVisibility(turn.reply.isEmpty() && (generating || !finished) ? View.GONE : View.VISIBLE);
             if (!TextUtils.equals(state.getText(), turn.state)) state.setText(turn.state);
             state.setVisibility(turn.state.isEmpty() ? View.GONE : View.VISIBLE);
@@ -2727,15 +2882,15 @@ public final class AiPanel {
         }
     }
 
-    /** Drawn fork glyph followed by a numeric branch path or child count. */
-    private final class ForkBadge extends View {
+    /** Rounded ancestry marker. */
+    private final class BracketBadge extends View {
         private final String value;
         private final boolean branch;
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-        ForkBadge(String value, boolean branch) {
+        BracketBadge(String value, boolean branch) {
             super(host);
             this.value = value;
             this.branch = branch;
@@ -2765,14 +2920,19 @@ public final class AiPanel {
             canvas.drawRoundRect(inset, inset, width - inset, height - inset, radius, radius, fill);
             canvas.drawRoundRect(inset, inset, width - inset, height - inset, radius, radius, stroke);
             stroke.setColor(branch ? theme.onAccentSoft : theme.muted);
-            stroke.setStrokeWidth(dp(1.65f));
-            float x = dp(9), joinY = centerY + dp(.5f);
-            canvas.drawLine(x, centerY + dp(5), x, joinY, stroke);
-            canvas.drawLine(x, joinY, x - dp(3.5f), centerY - dp(4), stroke);
-            canvas.drawLine(x, joinY, x + dp(3.5f), centerY - dp(4), stroke);
-            fill.setColor(branch ? theme.onAccentSoft : theme.muted);
-            canvas.drawCircle(x - dp(3.5f), centerY - dp(4), dp(1.2f), fill);
-            canvas.drawCircle(x + dp(3.5f), centerY - dp(4), dp(1.2f), fill);
+            stroke.setStrokeWidth(dp(1.45f));
+            Path bracket = new Path();
+            bracket.moveTo(dp(10), dp(4));
+            bracket.lineTo(dp(5), dp(4));
+            bracket.quadTo(dp(3), dp(4), dp(3), dp(6));
+            bracket.lineTo(dp(3), height - dp(6));
+            bracket.quadTo(dp(3), height - dp(4), dp(5), height - dp(4));
+            bracket.lineTo(width - dp(6), height - dp(4));
+            bracket.quadTo(width - dp(3), height - dp(4), width - dp(3), height - dp(6));
+            bracket.lineTo(width - dp(3), dp(6));
+            bracket.quadTo(width - dp(3), dp(4), width - dp(6), dp(4));
+            bracket.lineTo(width - dp(10), dp(4));
+            canvas.drawPath(bracket, stroke);
             text.setColor(branch ? theme.onAccentSoft : theme.muted);
             Paint.FontMetrics metrics = text.getFontMetrics();
             canvas.drawText(value, dp(19), centerY - (metrics.ascent + metrics.descent) / 2f, text);
@@ -2782,7 +2942,6 @@ public final class AiPanel {
     private final class Mark extends Button {
         enum Icon { CLOSE, HISTORY, ADD, MORE, API, SEND, STOP, BACK, UP, DOWN }
         private Icon type;
-        private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         Mark() {
             super(host);
@@ -2802,70 +2961,14 @@ public final class AiPanel {
 
         @Override protected void onDraw(Canvas canvas) {
             if (type == null) return;
-            int save = canvas.save();
-            canvas.translate(getWidth() * .5f, getHeight() * .5f);
-            float unit = root.getResources().getDisplayMetrics().density;
-            canvas.scale(unit, unit);
-            line.setColor(type == Icon.SEND || type == Icon.STOP ? theme.onAccent
-                    : isEnabled() && (isFocused() || isHovered() || isPressed()) ? theme.onAccentSoft : theme.muted);
-            line.setAlpha(isEnabled() ? 255 : 112);
-            line.setStrokeWidth(1.7f);
-            line.setStrokeCap(Paint.Cap.ROUND);
-            line.setStyle(Paint.Style.FILL);
-            switch (type) {
-                case CLOSE:
-                    canvas.drawLine(-5, -5, 5, 5, line);
-                    canvas.drawLine(5, -5, -5, 5, line);
-                    break;
-                case HISTORY:
-                    line.setStyle(Paint.Style.STROKE);
-                    canvas.drawCircle(0, 0, 7, line);
-                    canvas.drawLine(0, -3.5f, 0, 0, line);
-                    canvas.drawLine(0, 0, 3, 1.8f, line);
-                    break;
-                case ADD:
-                    canvas.drawLine(-6, 0, 6, 0, line);
-                    canvas.drawLine(0, -6, 0, 6, line);
-                    break;
-                case MORE:
-                    for (int x = -5; x <= 5; x += 5) canvas.drawCircle(x, 0, 1.15f, line);
-                    break;
-                case API:
-                    line.setStyle(Paint.Style.STROKE);
-                    canvas.drawCircle(0, 0, 5, line);
-                    canvas.drawCircle(0, 0, 1.6f, line);
-                    for (int i = 0; i < 8; i++) {
-                        canvas.drawLine(0, -5.4f, 0, -7.4f, line);
-                        canvas.rotate(45);
-                    }
-                    break;
-                case SEND:
-                    line.setStrokeWidth(2.1f);
-                    canvas.drawLine(0, 8, 0, -7, line);
-                    canvas.drawLine(-6, -1, 0, -7, line);
-                    canvas.drawLine(6, -1, 0, -7, line);
-                    break;
-                case BACK:
-                    canvas.rotate(180);
-                    canvas.drawLine(-6, 0, 6, 0, line);
-                    canvas.drawLine(1, -5, 6, 0, line);
-                    canvas.drawLine(1, 5, 6, 0, line);
-                    break;
-                case UP:
-                    canvas.drawLine(-6, 2, 0, -4, line);
-                    canvas.drawLine(0, -4, 6, 2, line);
-                    canvas.drawLine(0, -3, 0, 5, line);
-                    break;
-                case DOWN:
-                    canvas.drawLine(-6, -2, 0, 4, line);
-                    canvas.drawLine(0, 4, 6, -2, line);
-                    canvas.drawLine(0, -5, 0, 3, line);
-                    break;
-                case STOP:
-                    canvas.drawRoundRect(-4.6f, -4.6f, 4.6f, 4.6f, 1, 1, line);
-                    break;
-            }
-            canvas.restoreToCount(save);
+            int color = type == Icon.SEND || type == Icon.STOP ? theme.onAccent
+                    : isEnabled() && (isFocused() || isHovered() || isPressed()) ? theme.onAccentSoft : theme.muted;
+            Drawable glyph = AppIcons.of(host, type.name(), color, dp(20));
+            glyph.setAlpha(isEnabled() ? 255 : 112);
+            int left = (getWidth() - dp(20)) / 2;
+            int top = (getHeight() - dp(20)) / 2;
+            glyph.setBounds(left, top, left + dp(20), top + dp(20));
+            glyph.draw(canvas);
         }
     }
 

@@ -3,9 +3,8 @@ package com.dayu.crunner;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.text.LineBreakConfig;
 import android.os.Build;
@@ -37,6 +36,7 @@ final class AiReplyView extends LinearLayout {
         void onCopy(String code);
         void onInsert(String code);
         void onRegenerate();
+        default void onBranchFromReply() {}
         void onBranch(String action, String selection);
     }
 
@@ -56,7 +56,8 @@ final class AiReplyView extends LinearLayout {
     private String primaryCode;
     private boolean regenEnabled;
     private PartView primarySection;
-    private ActionButton regenerate;
+    private LinearLayout replyActions;
+    private ActionButton regenerate, branch;
 
     AiReplyView(Context context, WorkspaceTheme theme) {
         super(context);
@@ -127,8 +128,9 @@ final class AiReplyView extends LinearLayout {
         if (section != null) section.setPrimary(true, usable > 1);
 
         regenEnabled = finished && canRegenerate && actions != null;
-        if (primaryCode == null && !regenEnabled) {
-            if (regenerate != null && regenerate.getParent() == this) removeView(regenerate);
+        boolean canBranch = finished && actions != null && !parts.isEmpty();
+        if (primaryCode == null && !regenEnabled && !canBranch) {
+            if (replyActions != null && replyActions.getParent() == this) removeView(replyActions);
             return;
         }
         if (regenerate == null) {
@@ -136,13 +138,30 @@ final class AiReplyView extends LinearLayout {
                 if (actions != null && regenEnabled) actions.onRegenerate();
             });
         }
-        if (regenerate.getParent() == null) {
-            LayoutParams size = actionSize();
-            size.gravity = Gravity.END;
-            addView(regenerate, size);
+        if (replyActions == null) {
+            replyActions = new LinearLayout(getContext());
+            replyActions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            replyActions.setOrientation(HORIZONTAL);
+            branch = action(Icon.BRANCH, label("从此回复新建旁聊", "Branch from this reply"), v -> {
+                if (actions != null && lastFinished) actions.onBranchFromReply();
+            });
         }
+        if (replyActions.getParent() == null) {
+            LayoutParams rowSize = new LayoutParams(MATCH, dp(46));
+            rowSize.gravity = Gravity.END;
+            addView(replyActions, rowSize);
+        }
+        if (regenerate.getParent() != replyActions) {
+            if (regenerate.getParent() instanceof ViewGroup) ((ViewGroup) regenerate.getParent()).removeView(regenerate);
+            replyActions.addView(regenerate, actionSize());
+        }
+        if (branch.getParent() != replyActions) replyActions.addView(branch, actionSize());
+        regenerate.setVisibility(canRegenerate ? VISIBLE : GONE);
+        branch.setVisibility(canBranch ? VISIBLE : GONE);
         regenerate.setEnabled(regenEnabled);
         regenerate.setFocusable(regenEnabled);
+        branch.setEnabled(canBranch);
+        branch.setFocusable(canBranch);
     }
 
     private ActionButton action(Icon icon, String description, View.OnClickListener click) {
@@ -183,6 +202,7 @@ final class AiReplyView extends LinearLayout {
     }
 
     private CharSequence inlineCode(String text) {
+        text = readableText(text);
         if (text.indexOf('`') < 0) return text;
         Matcher match = INLINE_CODE.matcher(text);
         if (!match.find()) return text;
@@ -197,6 +217,11 @@ final class AiReplyView extends LinearLayout {
             previous = match.end();
         } while (match.find());
         return styled.append(text, previous, text.length());
+    }
+
+    private static String readableText(String text) {
+        if (text == null) return "";
+        return text.replace("**", "").replace("__", "").replace("###", "").replace("##", "#");
     }
 
     private final class PartView {
@@ -393,11 +418,9 @@ final class AiReplyView extends LinearLayout {
         }
     }
 
-    private enum Icon { COPY, INSERT, REGENERATE }
+    private enum Icon { COPY, INSERT, REGENERATE, BRANCH }
 
     private final class ActionButton extends Button {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
         private final Icon icon;
 
         ActionButton(Icon icon, String description) {
@@ -410,10 +433,6 @@ final class AiReplyView extends LinearLayout {
             setStateListAnimator(null);
             int fill = icon == Icon.INSERT ? theme.accentSoft : Color.TRANSPARENT;
             setBackground(new InsetDrawable(theme.interactive(this, fill, 0), dp(6), dp(6), dp(6), dp(6)));
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.7f);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeJoin(Paint.Join.ROUND);
         }
 
         void setLabel(String label) {
@@ -424,41 +443,13 @@ final class AiReplyView extends LinearLayout {
 
         @Override protected void onDraw(Canvas canvas) {
             float size = dp(20);
-            canvas.save();
-            canvas.translate((getWidth() - size) / 2f, (getHeight() - size) / 2f);
-            canvas.scale(size / 24f, size / 24f);
-            paint.setColor(isEnabled() && (icon == Icon.INSERT || isFocused() || isHovered() || isPressed())
-                    ? theme.onAccentSoft : theme.muted);
-            paint.setAlpha(isEnabled() ? 255 : 112);
-            path.reset();
-            switch (icon) {
-                case COPY:
-                    path.moveTo(4, 15);
-                    path.lineTo(4, 5);
-                    path.quadTo(4, 3, 6, 3);
-                    path.lineTo(15, 3);
-                    canvas.drawRoundRect(8, 7, 20, 21, 2, 2, paint);
-                    break;
-                case INSERT:
-                    path.moveTo(10, 4);
-                    path.lineTo(4, 4);
-                    path.lineTo(4, 20);
-                    path.lineTo(10, 20);
-                    path.moveTo(20, 12);
-                    path.lineTo(9, 12);
-                    path.moveTo(13, 8);
-                    path.lineTo(9, 12);
-                    path.lineTo(13, 16);
-                    break;
-                case REGENERATE:
-                    canvas.drawArc(4, 4, 20, 20, 12, 320, false, paint);
-                    path.moveTo(19, 3);
-                    path.lineTo(19, 8);
-                    path.lineTo(14, 8);
-                    break;
-            }
-            canvas.drawPath(path, paint);
-            canvas.restore();
+            int color = isEnabled() && (icon == Icon.INSERT || isFocused() || isHovered() || isPressed())
+                    ? theme.onAccentSoft : theme.muted;
+            Drawable glyph = AppIcons.of(getContext(), icon.name(), color, Math.round(size));
+            glyph.setAlpha(isEnabled() ? 255 : 112);
+            glyph.setBounds(Math.round((getWidth() - size) / 2f), Math.round((getHeight() - size) / 2f),
+                    Math.round((getWidth() + size) / 2f), Math.round((getHeight() + size) / 2f));
+            glyph.draw(canvas);
         }
     }
 }

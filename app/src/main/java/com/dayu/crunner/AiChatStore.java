@@ -84,11 +84,18 @@ final class AiChatStore {
         final String endpoint;
         final String model;
         final boolean hasKey;
+        final String reasoningEffort;
+        final ArrayList<String> availableEfforts;
+        final boolean customEfforts;
 
-        Settings(String endpoint, String model, boolean hasKey) {
+        Settings(String endpoint, String model, boolean hasKey, String reasoningEffort,
+                 ArrayList<String> availableEfforts, boolean customEfforts) {
             this.endpoint = endpoint;
             this.model = model;
             this.hasKey = hasKey;
+            this.reasoningEffort = reasoningEffort;
+            this.availableEfforts = availableEfforts;
+            this.customEfforts = customEfforts;
         }
     }
 
@@ -136,6 +143,8 @@ final class AiChatStore {
         if (conversations.isEmpty()) add();
         else if (selected == null) selected = conversations.get(0);
         if (assignMissingBranchIndexes()) migrated = true;
+        Conversation empty = findEmptyConversation();
+        if (empty != null && removeDuplicateEmptyConversations(empty)) migrated = true;
         if (migrated) saveIndex();
     }
 
@@ -166,6 +175,42 @@ final class AiChatStore {
             }
         }
         return branch;
+    }
+
+    Conversation findEmptyConversation() {
+        Conversation first = null;
+        for (Conversation convo : conversations) {
+            if (isBranch(convo) || convo.manuallyNamed || hasChildren(convo)) continue;
+            if (!load(convo) || !convo.turns.isEmpty() || !convo.draft.trim().isEmpty()) continue;
+            if (first == null) first = convo;
+            if (convo == selected) return convo;
+        }
+        return first;
+    }
+
+    private boolean hasChildren(Conversation convo) {
+        for (Conversation item : conversations) if (convo.id.equals(item.parentId)) return true;
+        return false;
+    }
+
+    boolean removeDuplicateEmptyConversations(Conversation keep) {
+        ArrayList<Conversation> removed = new ArrayList<>();
+        for (Conversation convo : new ArrayList<>(conversations)) {
+            if (convo == keep || isBranch(convo) || convo.manuallyNamed || hasChildren(convo)) continue;
+            if (load(convo) && convo.turns.isEmpty() && convo.draft.trim().isEmpty()) removed.add(convo);
+        }
+        if (removed.isEmpty()) return true;
+        conversations.removeAll(removed);
+        Conversation previous = selected;
+        selected = keep;
+        if (!saveIndex()) {
+            conversations.addAll(removed);
+            selected = previous;
+            return false;
+        }
+        for (Conversation convo : removed) deleteContent(convo);
+        conversations.sort(NEWEST_FIRST);
+        return true;
     }
 
     private boolean assignMissingBranchIndexes() {
@@ -477,12 +522,52 @@ final class AiChatStore {
 
     Settings settings() {
         return new Settings(prefs.getString("endpoint", ""), prefs.getString("model", ""),
-                prefs.contains("key_cipher") && prefs.contains("key_iv"));
+                prefs.contains("key_cipher") && prefs.contains("key_iv"),
+                prefs.getString("reasoning_effort", prefs.getBoolean("deep_thinking", false) ? "medium" : "off"),
+                decodeEfforts(prefs.getString("reasoning_efforts", "off,low,medium,high,xhigh,max")),
+                prefs.getBoolean("reasoning_efforts_custom", false));
+    }
+
+    private static ArrayList<String> decodeEfforts(String encoded) {
+        ArrayList<String> efforts = new ArrayList<>();
+        try {
+            JSONArray array = encoded.trim().startsWith("[") ? new JSONArray(encoded) : null;
+            if (array == null) {
+                for (String value : encoded.split("[,，\\s]+")) addEffort(efforts, value);
+            } else {
+            for (int i = 0; i < array.length(); i++) {
+                addEffort(efforts, array.optString(i, ""));
+            }
+            }
+        } catch (JSONException ignored) {}
+        if (efforts.isEmpty()) efforts.addAll(java.util.Arrays.asList("off", "low", "medium", "high", "xhigh", "max"));
+        if (!efforts.contains("off")) efforts.add(0, "off");
+        return efforts;
+    }
+
+    private static void addEffort(ArrayList<String> values, String input) {
+        String value = input.trim().toLowerCase(Locale.ROOT);
+        if (value.matches("[a-z][a-z0-9_-]{0,31}") && !values.contains(value)) values.add(value);
     }
 
     boolean saveSettings(String endpoint, String model, String key) throws GeneralSecurityException, IOException {
         Settings current = settings();
-        SharedPreferences.Editor editor = prefs.edit().putString("endpoint", endpoint).putString("model", model);
+        return saveSettings(endpoint, model, key, current.reasoningEffort, current.availableEfforts,
+                current.customEfforts);
+    }
+
+    boolean saveSettings(String endpoint, String model, String key, String reasoningEffort,
+                         ArrayList<String> availableEfforts, boolean customEfforts)
+            throws GeneralSecurityException, IOException {
+        Settings current = settings();
+        ArrayList<String> normalizedEfforts = decodeEfforts(new JSONArray(availableEfforts).toString());
+        String effort = reasoningEffort == null ? "off" : reasoningEffort.trim().toLowerCase(Locale.ROOT);
+        if (!effort.matches("[a-z][a-z0-9_-]{0,31}")) return false;
+        if (!normalizedEfforts.contains(effort)) normalizedEfforts.add(effort);
+        SharedPreferences.Editor editor = prefs.edit().putString("endpoint", endpoint).putString("model", model)
+                .putString("reasoning_effort", effort).putString("reasoning_efforts", new JSONArray(normalizedEfforts).toString())
+                .putBoolean("reasoning_efforts_custom", customEfforts)
+                .putBoolean("deep_thinking", !"off".equals(effort));
         if (!key.isEmpty()) {
             Cipher cipher = Cipher.getInstance(CIPHER);
             cipher.init(Cipher.ENCRYPT_MODE, secret(true));

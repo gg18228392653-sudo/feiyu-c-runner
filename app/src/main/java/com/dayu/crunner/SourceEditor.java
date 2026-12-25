@@ -205,6 +205,11 @@ final class SourceEditor extends EditText {
         return offset;
     }
 
+    void replaceCode(String value) {
+        int caret = Math.min(Math.max(0, getSelectionStart()), value.length());
+        replaceRange(0, length(), value, caret, caret);
+    }
+
     void insert(String value) {
         String inserted = value == null ? "" : value;
         int a = getSelectionStart(), b = getSelectionEnd();

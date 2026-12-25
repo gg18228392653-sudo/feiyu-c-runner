@@ -126,20 +126,30 @@ final class AiChatClient {
 
     static void complete(String endpoint, String model, String key, JSONArray messages,
                          boolean thinking, Request request, Sink sink) throws IOException, JSONException {
+        complete(endpoint, model, key, messages, thinking ? "medium" : "off", request, sink);
+    }
+
+    static void complete(String endpoint, String model, String key, JSONArray messages,
+                         String reasoningEffort, Request request, Sink sink) throws IOException, JSONException {
         if (request.isCancelled()) return;
         JSONObject body = new JSONObject().put("model", model).put("stream", true).put("messages", messages);
+        String effort = normalizeEffort(reasoningEffort);
+        boolean thinking = !"off".equals(effort);
         String host = URI.create(endpoint).getHost();
         String provider = host == null ? "" : host.toLowerCase(Locale.ROOT);
         boolean glmOrDeepSeek = provider.contains("deepseek") || provider.contains("bigmodel")
                 || provider.contains("zhipu") || provider.contains("glm");
         boolean openAiCompatibleReasoning = provider.contains("openai") || provider.contains("azure")
                 || provider.contains("openrouter");
+        String providerEffort = mapReasoningEffort(provider, effort);
         if (glmOrDeepSeek) {
             body.put("thinking", new JSONObject().put("type", thinking ? "enabled" : "disabled"));
+            if (thinking && !providerEffort.isEmpty()) body.put("reasoning_effort", providerEffort);
         } else if (openAiCompatibleReasoning) {
-            if (thinking) body.put("reasoning_effort", "medium");
-        } else if (thinking) {
-            body.put("thinking", new JSONObject().put("type", "enabled"));
+            body.put("reasoning_effort", providerEffort);
+        } else {
+            body.put("thinking", new JSONObject().put("type", thinking ? "enabled" : "disabled"));
+            if (thinking) body.put("reasoning_effort", effort);
         }
         byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
         HttpsURLConnection conn = (HttpsURLConnection) URI.create(endpoint).toURL().openConnection();
@@ -198,6 +208,25 @@ final class AiChatClient {
             request.release(conn);
             conn.disconnect();
         }
+    }
+
+    private static String normalizeEffort(String value) {
+        if (value == null) return "off";
+        String effort = value.trim().toLowerCase(Locale.ROOT);
+        return effort.matches("[a-z][a-z0-9_-]{0,31}") ? effort : "off";
+    }
+
+    private static String mapReasoningEffort(String provider, String effort) {
+        if (effort.equals("off")) return "none";
+        if (provider.contains("deepseek")) return effort.equals("xhigh") ? "high" : effort;
+        if (provider.contains("bigmodel") || provider.contains("zhipu") || provider.contains("glm")) {
+            switch (effort) {
+                case "low": return "low";
+                case "medium": return "medium";
+                default: return "high";
+            }
+        }
+        return effort;
     }
 
     static final class ChatStream {

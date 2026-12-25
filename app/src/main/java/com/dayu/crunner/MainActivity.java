@@ -15,8 +15,6 @@ import android.database.Cursor;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
-import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.Typeface;
@@ -130,6 +128,7 @@ public final class MainActivity extends Activity {
     private long started, duration;
     private volatile boolean destroyed;
     private volatile long runGeneration;
+    private long sourceRevision;
 
     @Override public void onCreate(Bundle bundle) {
         super.onCreate(bundle);
@@ -252,7 +251,18 @@ public final class MainActivity extends Activity {
         workspace.setDefaultFocusHighlightEnabled(false);
         root.addView(workspace, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
-        ai = new AiPanel(this, root, colors, this::insertAiCode);
+        ai = new AiPanel(this, root, colors, new AiPanel.AgentCodeAccess() {
+            @Override public String currentSource() { return editor == null ? "" : editor.getText().toString(); }
+            @Override public String fileName() { return currentName; }
+            @Override public long revision() { return sourceRevision; }
+            @Override public boolean apply(String expectedSource, long expectedRevision, String updatedSource) {
+                if (editor == null || expectedRevision != sourceRevision
+                        || !expectedSource.equals(editor.getText().toString())) return false;
+                editor.replaceCode(updatedSource);
+                return true;
+            }
+            @Override public void insert(String code) { insertAiCode(code); }
+        });
         buildToolbar();
         boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         float defaultEditorFraction = landscape ? .76f : .68f;
@@ -262,6 +272,7 @@ public final class MainActivity extends Activity {
         workspace.addView(panes, new LinearLayout.LayoutParams(-1, 0, 1));
         replacing = true;
         editor.loadCode(code);
+        sourceRevision++;
         editor.setSelection(Math.max(0, Math.min(start, code.length())), Math.max(0, Math.min(end, code.length())));
         terminalInput.setText(input);
         replacing = false;
@@ -477,6 +488,7 @@ public final class MainActivity extends Activity {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 if (replacing) return;
+                sourceRevision++;
                 dirty = true;
                 updateFileUi();
                 if (runSource != null && !marks.isEmpty() && !Objects.equals(runSource, s.toString())) {
@@ -1324,6 +1336,7 @@ public final class MainActivity extends Activity {
         document = uri;
         dirty = changed;
         editor.loadCode(code);
+        sourceRevision++;
         editor.setSelection(0);
         editor.scrollTo(0, 0);
         replacing = false;
@@ -1885,143 +1898,23 @@ public final class MainActivity extends Activity {
 
     private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }
 
-    private enum Icon { MENU, PLAY, STOP, MORE, BACK, CLEAR, SEND, CLOSE, ADD, FOLDER, FILE, PROMPT, BOOK, MONITOR, SUN, MOON, SETTINGS, UNDO, REDO }
+    private enum Icon { MENU, PLAY, STOP, MORE, BACK, CLEAR, SEND, CLOSE, ADD, FOLDER, FILE, PROMPT, BOOK, MONITOR, SUN, MOON, SETTINGS, UNDO, REDO, API, REGENERATE, UP, DOWN }
 
-    private static final class Glyph extends Drawable {
-        private final Icon icon;
-        private final Paint brush = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final class Glyph extends Drawable {
+        private final Drawable delegate;
         private final int size;
 
-        Glyph(Icon icon, int color, int size) { this.icon = icon; this.size = size; brush.setColor(color); }
+        Glyph(Icon icon, int color, int size) {
+            this.size = size;
+            delegate = AppIcons.of(MainActivity.this, icon.name(), color, size);
+        }
+
         @Override public int getIntrinsicWidth() { return size; }
         @Override public int getIntrinsicHeight() { return size; }
-        @Override public void setAlpha(int alpha) { brush.setAlpha(alpha); }
-        @Override public void setColorFilter(ColorFilter filter) { brush.setColorFilter(filter); }
-        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
-        @Override public void draw(Canvas canvas) {
-            Rect r = getBounds();
-            int save = canvas.save();
-            canvas.translate(r.left, r.top);
-            canvas.scale(r.width() / 20f, r.height() / 20f);
-            brush.setStrokeWidth(1.5f);
-            brush.setStrokeCap(Paint.Cap.ROUND);
-            brush.setStrokeJoin(Paint.Join.ROUND);
-            brush.setStyle(Paint.Style.STROKE);
-            switch (icon) {
-                case MENU:
-                    for (int y = 5; y <= 15; y += 5) canvas.drawLine(3, y, 17, y, brush);
-                    break;
-                case PLAY:
-                    brush.setStyle(Paint.Style.FILL);
-                    Path p = new Path();
-                    p.moveTo(5, 3.5f); p.lineTo(16, 10); p.lineTo(5, 16.5f); p.close();
-                    canvas.drawPath(p, brush);
-                    break;
-                case STOP:
-                    brush.setStyle(Paint.Style.FILL);
-                    canvas.drawRoundRect(5.5f, 5.5f, 14.5f, 14.5f, 1.4f, 1.4f, brush);
-                    break;
-                case SETTINGS:
-                    canvas.drawCircle(10, 10, 4.8f, brush);
-                    canvas.drawCircle(10, 10, 1.6f, brush);
-                    canvas.save();
-                    for (int i = 0; i < 8; i++) {
-                        canvas.drawLine(10, 3.2f, 10, 5, brush);
-                        canvas.rotate(45, 10, 10);
-                    }
-                    canvas.restore();
-                    break;
-                case PROMPT:
-                    canvas.drawLine(3, 5, 8, 10, brush);
-                    canvas.drawLine(8, 10, 3, 15, brush);
-                    canvas.drawLine(11, 15, 17, 15, brush);
-                    break;
-                case MORE:
-                    brush.setStyle(Paint.Style.FILL);
-                    for (int x = 4; x <= 16; x += 6) canvas.drawCircle(x, 10, 1.5f, brush);
-                    break;
-                case CLEAR:
-                    canvas.drawLine(4, 6, 16, 6, brush);
-                    canvas.drawLine(8, 3, 12, 3, brush);
-                    canvas.drawLine(6, 7, 7, 17, brush);
-                    canvas.drawLine(14, 7, 13, 17, brush);
-                    canvas.drawLine(7, 17, 13, 17, brush);
-                    break;
-                case SEND:
-                    canvas.drawLine(3, 10, 16, 10, brush);
-                    canvas.drawLine(10, 4, 16, 10, brush);
-                    canvas.drawLine(10, 16, 16, 10, brush);
-                    break;
-                case CLOSE:
-                    canvas.drawLine(5, 5, 15, 15, brush);
-                    canvas.drawLine(15, 5, 5, 15, brush);
-                    break;
-                case ADD:
-                    canvas.drawLine(4, 10, 16, 10, brush);
-                    canvas.drawLine(10, 4, 10, 16, brush);
-                    break;
-                case FOLDER:
-                    canvas.drawLine(2, 6, 2, 16, brush);
-                    canvas.drawLine(2, 16, 18, 16, brush);
-                    canvas.drawLine(18, 16, 18, 7, brush);
-                    canvas.drawLine(2, 5, 8, 5, brush);
-                    canvas.drawLine(8, 5, 10, 7, brush);
-                    canvas.drawLine(10, 7, 18, 7, brush);
-                    break;
-                case FILE:
-                    canvas.drawLine(5, 3, 5, 17, brush);
-                    canvas.drawLine(5, 17, 15, 17, brush);
-                    canvas.drawLine(15, 17, 15, 7, brush);
-                    canvas.drawLine(15, 7, 11, 3, brush);
-                    canvas.drawLine(11, 3, 5, 3, brush);
-                    break;
-                case BOOK:
-                    brush.setStyle(Paint.Style.STROKE);
-                    canvas.drawRoundRect(4, 3, 16, 17, 1.4f, 1.4f, brush);
-                    canvas.drawLine(7, 7, 13, 7, brush);
-                    canvas.drawLine(7, 10, 12, 10, brush);
-                    break;
-                case MONITOR:
-                    brush.setStyle(Paint.Style.STROKE);
-                    canvas.drawRoundRect(2.5f, 4, 17.5f, 14, 1.6f, 1.6f, brush);
-                    canvas.drawLine(10, 14, 10, 17, brush);
-                    canvas.drawLine(7, 17, 13, 17, brush);
-                    break;
-                case SUN:
-                    brush.setStyle(Paint.Style.STROKE);
-                    canvas.drawCircle(10, 10, 3.5f, brush);
-                    canvas.save();
-                    for (int i = 0; i < 8; i++) {
-                        canvas.drawLine(10, 2.5f, 10, 4, brush);
-                        canvas.rotate(45, 10, 10);
-                    }
-                    canvas.restore();
-                    break;
-                case MOON:
-                    brush.setStyle(Paint.Style.STROKE);
-                    Path crescent = new Path();
-                    crescent.moveTo(14.5f, 14.8f);
-                    crescent.cubicTo(5.3f, 20.5f, -.3f, 8, 8, 3.7f);
-                    crescent.cubicTo(6.7f, 10.1f, 10.1f, 14.3f, 14.5f, 14.8f);
-                    canvas.drawPath(crescent, brush);
-                    break;
-                case BACK:
-                    canvas.drawLine(3, 10, 17, 10, brush);
-                    canvas.drawLine(3, 10, 9, 4, brush);
-                    canvas.drawLine(3, 10, 9, 16, brush);
-                    break;
-                case UNDO:
-                case REDO:
-                    if (icon == Icon.REDO) { canvas.translate(20, 0); canvas.scale(-1, 1); }
-                    Path undo = new Path();
-                    undo.moveTo(4, 8); undo.lineTo(11, 8);
-                    undo.cubicTo(18, 8, 18, 16, 11, 16);
-                    canvas.drawPath(undo, brush);
-                    canvas.drawLine(4, 8, 8, 4, brush);
-                    canvas.drawLine(4, 8, 8, 12, brush);
-                    break;
-            }
-            canvas.restoreToCount(save);
-        }
+        @Override protected void onBoundsChange(Rect bounds) { delegate.setBounds(bounds); }
+        @Override public void setAlpha(int alpha) { delegate.setAlpha(alpha); }
+        @Override public void setColorFilter(ColorFilter filter) { delegate.setColorFilter(filter); }
+        @Override public int getOpacity() { return delegate.getOpacity() == PixelFormat.UNKNOWN ? PixelFormat.TRANSLUCENT : delegate.getOpacity(); }
+        @Override public void draw(Canvas canvas) { delegate.setBounds(getBounds()); delegate.draw(canvas); }
     }
 }
