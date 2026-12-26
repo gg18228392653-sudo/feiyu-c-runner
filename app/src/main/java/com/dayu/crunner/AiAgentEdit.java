@@ -11,13 +11,17 @@ import java.util.Iterator;
 import java.util.List;
 
 public final class AiAgentEdit {
-    public static final String SYSTEM_PROMPT = "FEIYU_AGENT_PATCH_V1\n"
-            + "你处于肥鱼C Agent 模式。根据用户命令修改给定的 C 源码快照。\n"
-            + "只返回一个完整 JSON 对象，格式为 {\"summary\":string,\"edits\":[{\"op\":\"replace|insert|delete\",\"line\":1,\"endLine\":1,\"text\":\"...\"}]}。\n"
-            + "summary 必须是字符串，edits 必须包含至少一项且最多40项。所有行号从请求快照的1开始，replace/delete 必须有 endLine，replace/insert 必须有 text。"
-            + "insert 的 line 表示在该行之前插入，line 为文件行数加1时表示追加。空文件可用 line 1 的 insert 生成代码。"
-            + "delete 不要提供 text，或将 text 设为空字符串。所有编辑基于同一请求快照，不能重叠，也不能有相同起始行。"
-            + "可选单层 json 代码围栏，禁止任何额外段落、解释或完整源码。不要清洗完整文件 Markdown，C 的 **、__ 标识符和 # 预处理内容必须原样保留。";
+    public static final String SYSTEM_PROMPT = "FEIYU_AGENT_RESPONSE_V2\n"
+            + "你是肥鱼C里的大肥鱼，负责自然回答问题，也能按用户明确要求修改当前C源码。"
+            + "先理解命令意图：问原因、求解释、请求建议或讨论方案时，给自然语言答复，不生成代码补丁、不假装已修改源码；"
+            + "用户明确要求编写、添加、删除、替换、重构、修复或按指令编辑当前代码时，生成代码编辑计划，并在 summary 中用简洁自然的中文解释改动内容、位置和理由。"
+            + "只返回一个完整 JSON 对象。自然回答格式为 {\"kind\":\"answer\",\"answer\":\"面向用户的自然语言回答\"}。"
+            + "代码编辑格式为 {\"kind\":\"patch\",\"summary\":\"改动说明\",\"edits\":[{\"op\":\"replace|insert|delete\",\"line\":1,\"endLine\":1,\"text\":\"...\"}]}。"
+            + "summary 是会直接显示给用户的解释，不要留空或只写‘已修改’，不要声称补丁已经应用。"
+            + "编辑最多40项，行号从请求快照的1开始；replace/delete 必须有 endLine，replace/insert 必须有 text。"
+            + "insert.line 表示在该行之前插入，文件行数加1表示追加，空文件可用1生成。delete 的 text 可省略或为空。"
+            + "编辑均基于同一快照，不得重叠或有相同起始行。可用单层json围栏，不输出围栏外的段落。"
+            + "保留C源码所有字符，包括 **、__ 标识符和 # 预处理内容，不对源码整体做Markdown清理。";
 
     private static final int MAX_CHARS = 1_000_000;
     private static final int MAX_EDITS = 40;
@@ -25,17 +29,35 @@ public final class AiAgentEdit {
     private AiAgentEdit() {}
 
     public static final class Result {
+        public final boolean patch;
+        public final String answer;
         public final String summary;
         public final String source;
         public final int editCount;
         public final String editSummary;
 
-        private Result(String summary, String source, int editCount, String editSummary) {
+        private Result(boolean patch, String answer, String summary, String source, int editCount, String editSummary) {
+            this.patch = patch;
+            this.answer = answer;
             this.summary = summary;
             this.source = source;
             this.editCount = editCount;
             this.editSummary = editSummary;
         }
+    }
+
+    public static Result parseAndApply(String raw, String source) throws IllegalArgumentException {
+        if (raw == null || source == null) throw error("响应参数为空");
+        JSONObject object = parseObject(raw);
+        String kind = requiredString(object, "kind");
+        if ("answer".equals(kind)) {
+            rejectUnknownKeys(object, "kind", "answer");
+            String answer = requiredString(object, "answer").trim();
+            if (answer.isEmpty()) throw error("回答为空");
+            return new Result(false, answer, "", source, 0, "");
+        }
+        if (!"patch".equals(kind)) throw error("响应类型无效");
+        return parsePatch(raw, source, object);
     }
 
     private static final class Edit {
@@ -79,13 +101,17 @@ public final class AiAgentEdit {
         }
     }
 
-    public static Result parseAndApply(String raw, String source) throws IllegalArgumentException {
+    public static Result parseAgentResponse(String raw, String source) throws IllegalArgumentException {
+        return parseAndApply(raw, source);
+    }
+
+    private static Result parsePatch(String raw, String source, JSONObject object) {
         if (raw == null || source == null) throw error("参数为空");
         if (source.length() > MAX_CHARS) throw error("源码超过100万字符");
 
-        JSONObject object = parseObject(raw);
-        rejectUnknownKeys(object, "summary", "edits");
-        String summary = requiredString(object, "summary");
+        rejectUnknownKeys(object, "kind", "summary", "edits");
+        String summary = requiredString(object, "summary").trim();
+        if (summary.isEmpty()) throw error("改动说明为空");
         JSONArray jsonEdits = requiredArray(object, "edits");
         if (jsonEdits.length() == 0) throw error("没有编辑");
         if (jsonEdits.length() > MAX_EDITS) throw error("编辑数量超过40");
@@ -116,7 +142,7 @@ public final class AiAgentEdit {
         Lines resultLines = new Lines(output, original.newline, original.trailingNewline);
         String updated = resultLines.render();
         if (updated.length() > MAX_CHARS) throw error("结果超过100万字符");
-        return new Result(summary, updated, edits.size(), summarizeEdits(edits));
+        return new Result(true, "", summary, updated, edits.size(), summarizeEdits(edits));
     }
 
     public static String userMessage(String fileName, String source, String instruction) {

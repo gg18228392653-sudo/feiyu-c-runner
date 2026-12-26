@@ -2540,7 +2540,8 @@ public final class AiPanel {
             pending.patch.append(remaining[0]);
             try {
                 plan = AiAgentEdit.parseAndApply(pending.patch.toString(), pending.snapshot.source);
-                pending.turn.reply = "";
+                if (plan.patch) pending.turn.reply = plan.summary;
+                else pending.turn.reply = plan.answer;
             } catch (IllegalArgumentException invalid) {
                 state = "Agent 修改未生成：" + invalid.getMessage();
                 complete = false;
@@ -2568,10 +2569,23 @@ public final class AiPanel {
         refreshTurns(selected == pending.convo && followTail);
         refreshActions();
         if (!saved) showStatus("对话保存失败", true);
-        else if (plan != null && selected == pending.convo && !configuring && isOpen()) {
-            if (!pending.snapshot.fileName.equals(codeAccess.fileName())
-                    || !codeAccess.stage(pending.snapshot.source, pending.snapshot.revision, plan.source)) {
-                showStatus("代码已变化，请重新生成", true);
+        else if (plan != null) {
+            if (!plan.patch) {
+                pending.turn.reply = plan.answer;
+                boolean answerSaved = store.saveActivity(pending.convo);
+                refreshTurns(selected == pending.convo && followTail);
+                if (answerSaved) requestAiTitleIfNeeded(pending.convo);
+                else showStatus("对话保存失败", true);
+            } else {
+                pending.turn.reply = plan.summary;
+                store.saveActivity(pending.convo);
+                refreshTurns(selected == pending.convo && followTail);
+                requestAiTitleIfNeeded(pending.convo);
+                if (selected == pending.convo && !configuring && isOpen()
+                        && (!pending.snapshot.fileName.equals(codeAccess.fileName())
+                        || !codeAccess.stage(pending.snapshot.source, pending.snapshot.revision, plan.source))) {
+                    showStatus("代码已经变化，请重新发送修改请求", true);
+                }
             }
         }
         else if (saved && pending.snapshot == null && !"已中断".equals(state)) requestAiTitleIfNeeded(pending.convo);
@@ -2911,7 +2925,7 @@ public final class AiPanel {
 
         void bind(Turn turn) {
             boolean generating = active != null && active.turn == turn;
-            if (bound != turn) reasoningExpanded = generating;
+            if (bound != turn) reasoningExpanded = false;
             bound = turn;
             if (!TextUtils.equals(prompt.getText(), turn.prompt)) prompt.setText(turn.prompt);
             thinkingBox.setVisibility(turn.reasoning.isEmpty() ? View.GONE : View.VISIBLE);
