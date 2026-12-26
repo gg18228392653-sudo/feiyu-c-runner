@@ -551,22 +551,24 @@ public final class AiPanel {
         agentToggle.setTextSize(12);
         agentToggle.setMinHeight(0);
         agentToggle.setMinimumHeight(0);
-        agentToggle.setMaxWidth(dp(150));
+        agentToggle.setMinWidth(dp(132));
+        agentToggle.setMaxWidth(dp(146));
         agentToggle.setEllipsize(TextUtils.TruncateAt.END);
         agentToggle.setPadding(dp(11), 0, dp(11), 0);
-        LinearLayout.LayoutParams agentSize = new LinearLayout.LayoutParams(-2, dp(40));
+        LinearLayout.LayoutParams agentSize = new LinearLayout.LayoutParams(dp(140), dp(34));
         agentSize.setMarginEnd(dp(6));
         reasoningButton = button("思考 off", false, v -> chooseReasoningEffort(reasoningButton));
         reasoningButton.setContentDescription("选择思考强度");
         reasoningButton.setTextSize(12);
         reasoningButton.setMinHeight(0);
         reasoningButton.setMinimumHeight(0);
-        reasoningButton.setMaxWidth(dp(128));
+        reasoningButton.setMinWidth(dp(112));
+        reasoningButton.setMaxWidth(dp(124));
         reasoningButton.setEllipsize(TextUtils.TruncateAt.END);
         reasoningButton.setPadding(dp(11), 0, dp(11), 0);
         reasoningButton.setBackground(new InsetDrawable(theme.interactive(reasoningButton,
                 theme.floatingBar, theme.hairline, 17), 0, dp(3), 0, dp(3)));
-        modeRow.addView(reasoningButton, new LinearLayout.LayoutParams(-2, dp(40)));
+        modeRow.addView(reasoningButton, new LinearLayout.LayoutParams(dp(118), dp(34)));
         LinearLayout.LayoutParams thinkingSize = (LinearLayout.LayoutParams) reasoningButton.getLayoutParams();
         thinkingSize.setMarginEnd(dp(6));
         agentSize.setMarginEnd(0);
