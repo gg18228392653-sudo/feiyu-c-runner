@@ -49,6 +49,7 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -117,6 +118,8 @@ public final class MainActivity extends Activity {
     private WorkbenchSplit panes;
     private TextView fileLabel, consoleText, runState, elapsed, problemsEmpty;
     private TextView updateStatus;
+    private TextView updateProgressPhase, updateProgressPercent, updateProgressDetail;
+    private ProgressBar updateProgressBar;
     private AlertDialog updateDialog;
     private ImageButton run, send, fileButton, settingsButton, undoButton, redoButton;
     private Button outputTab, problemsTab;
@@ -129,6 +132,8 @@ public final class MainActivity extends Activity {
     private boolean symbolsEnabled;
     private boolean runExpectsInput;
     private boolean updateDownloading;
+    private String updateProgressStage = "";
+    private long updateProgressSampleAt, updateProgressSampleBytes, updateProgressSpeed;
     private NativeCompiler.Session session;
     private RunState state = RunState.IDLE;
     private long started, duration;
@@ -441,16 +446,15 @@ public final class MainActivity extends Activity {
         updateDownloading = true;
         requestUpdateNotificationPermission();
         setUpdateStatus(text("正在下载更新…", "Downloading update…"));
-        AlertDialog dialog = new AlertDialog.Builder(themed())
-                .setTitle(text("正在下载更新", "Downloading update"))
-                .setMessage("肥鱼C " + release.version + "\n" + text("正在下载并校验安装包…", "Downloading and verifying the package…"))
-                .setCancelable(false).create();
+        AlertDialog dialog = createUpdateProgressDialog(release);
         updateDialog = dialog;
         dialog.setOnDismissListener(d -> { if (updateDialog == dialog) updateDialog = null; });
         dialog.show();
-        AppUpdater.downloadAndInstall(this, release, (result, error) -> {
+        handleUpdateProgress(AppUpdater.PHASE_CONNECTING, 0, release.bytes, 1);
+        AppUpdater.downloadAndInstall(this, release, this::handleUpdateProgress, (result, error) -> {
             updateDownloading = false;
             if (updateDialog != null) updateDialog.dismiss();
+            clearUpdateProgressViews();
             if (destroyed) return;
             if (error != null) {
                 setUpdateStatus(text("更新失败：", "Update failed: ") + error);
@@ -461,6 +465,137 @@ public final class MainActivity extends Activity {
                 toast(text("更新已下载，请按系统提示确认安装", "Update downloaded. Confirm installation in the system installer."));
             }
         });
+    }
+
+    private AlertDialog createUpdateProgressDialog(AppUpdater.Release release) {
+        LinearLayout panel = column();
+        panel.setPadding(dp(24), dp(4), dp(24), dp(12));
+        TextView version = label("肥鱼C " + release.version, 16, colors.text);
+        version.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        panel.addView(version, new LinearLayout.LayoutParams(-1, -2));
+        TextView size = label(text("更新包大小：", "Package size: ") + formatBytes(release.bytes),
+                12, colors.muted);
+        size.setPadding(0, dp(3), 0, 0);
+        panel.addView(size, new LinearLayout.LayoutParams(-1, -2));
+        ProgressBar bar = new ProgressBar(themed(), null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        bar.setIndeterminate(true);
+        bar.setIndeterminateTintList(ColorStateList.valueOf(colors.accent));
+        bar.setProgressTintList(ColorStateList.valueOf(colors.accent));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(colors.hairline));
+        bar.setContentDescription(text("更新下载进度", "Update download progress"));
+        LinearLayout.LayoutParams barSize = new LinearLayout.LayoutParams(-1, dp(28));
+        barSize.topMargin = dp(14);
+        barSize.bottomMargin = dp(4);
+        panel.addView(bar, barSize);
+        LinearLayout stateRow = row();
+        TextView phase = label("", 14, colors.text);
+        phase.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        TextView percent = label("", 14, colors.accent);
+        percent.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        percent.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        stateRow.addView(phase, new LinearLayout.LayoutParams(0, -2, 1));
+        stateRow.addView(percent, new LinearLayout.LayoutParams(-2, -2));
+        panel.addView(stateRow, new LinearLayout.LayoutParams(-1, -2));
+        TextView detail = label("", 12, colors.muted);
+        detail.setPadding(0, dp(5), 0, 0);
+        panel.addView(detail, new LinearLayout.LayoutParams(-1, -2));
+        updateProgressBar = bar;
+        updateProgressPhase = phase;
+        updateProgressPercent = percent;
+        updateProgressDetail = detail;
+        updateProgressStage = "";
+        updateProgressSampleAt = 0;
+        updateProgressSampleBytes = 0;
+        updateProgressSpeed = 0;
+        return new AlertDialog.Builder(themed())
+                .setTitle(text("正在下载更新", "Downloading update"))
+                .setView(panel).setCancelable(false).create();
+    }
+
+    private void clearUpdateProgressViews() {
+        updateProgressBar = null;
+        updateProgressPhase = null;
+        updateProgressPercent = null;
+        updateProgressDetail = null;
+        updateProgressStage = "";
+        updateProgressSpeed = 0;
+    }
+
+    private void handleUpdateProgress(String phase, long downloaded, long total, int attempt) {
+        if (destroyed || updateProgressBar == null) return;
+        long now = SystemClock.elapsedRealtime();
+        boolean stageChanged = !phase.equals(updateProgressStage);
+        if (stageChanged) {
+            updateProgressStage = phase;
+            updateProgressSampleAt = now;
+            updateProgressSampleBytes = downloaded;
+            updateProgressSpeed = 0;
+        }
+        String phaseLabel;
+        String percentLabel = "";
+        String detail;
+        String status;
+        if (AppUpdater.PHASE_DOWNLOADING.equals(phase)) {
+            int progress = total > 0 ? (int) Math.min(1000, Math.max(0, downloaded * 1000 / total)) : 0;
+            if (updateProgressBar.isIndeterminate()) {
+                updateProgressBar.setIndeterminate(false);
+                updateProgressBar.setMax(1000);
+            }
+            updateProgressBar.setProgress(progress, true);
+            phaseLabel = text("正在下载新版本…", "Downloading update…");
+            if (total > 0) percentLabel = Math.min(100, downloaded * 100 / total) + "%";
+            long elapsed = now - updateProgressSampleAt;
+            if (elapsed >= 250 && downloaded >= updateProgressSampleBytes) {
+                long instant = (downloaded - updateProgressSampleBytes) * 1000L / elapsed;
+                updateProgressSpeed = updateProgressSpeed == 0 ? instant : (updateProgressSpeed + instant) / 2;
+                updateProgressSampleAt = now;
+                updateProgressSampleBytes = downloaded;
+            }
+            detail = text("已下载 ", "Downloaded ") + formatBytes(downloaded) + " / " + formatBytes(total);
+            if (updateProgressSpeed > 0) detail += " · " + formatRate(updateProgressSpeed);
+            status = phaseLabel + (percentLabel.isEmpty() ? "" : " " + percentLabel);
+        } else if (AppUpdater.PHASE_RETRYING.equals(phase)) {
+            updateProgressBar.setIndeterminate(true);
+            phaseLabel = text("连接中断，正在重新连接…", "Connection interrupted, retrying…");
+            if (attempt > 1) {
+                phaseLabel = text("正在重新连接（第 " + attempt + " 次）…",
+                        "Reconnecting (attempt " + attempt + ")…");
+            }
+            detail = text("已保存 ", "Saved ") + formatBytes(downloaded) + " / " + formatBytes(total);
+            status = phaseLabel;
+        } else if (AppUpdater.PHASE_VERIFYING.equals(phase)) {
+            if (updateProgressBar.isIndeterminate()) {
+                updateProgressBar.setIndeterminate(false);
+                updateProgressBar.setMax(1000);
+            }
+            updateProgressBar.setProgress(1000, true);
+            phaseLabel = text("下载完成，正在校验安装包…", "Download complete, verifying package…");
+            percentLabel = "100%";
+            detail = text("已下载 ", "Downloaded ") + formatBytes(downloaded) + " / " + formatBytes(total);
+            status = phaseLabel;
+        } else {
+            updateProgressBar.setIndeterminate(true);
+            phaseLabel = text("正在连接更新服务器…", "Connecting to update server…");
+            detail = text("正在建立安全连接…", "Establishing a secure connection…");
+            status = phaseLabel;
+        }
+        updateProgressPhase.setText(phaseLabel);
+        updateProgressPercent.setText(percentLabel);
+        updateProgressDetail.setText(detail);
+        setUpdateStatus(status);
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1048576) return String.format(Locale.ROOT, "%.0f KB", bytes / 1024d);
+        return String.format(Locale.ROOT, "%.2f MB", bytes / 1048576d);
+    }
+
+    private static String formatRate(long bytesPerSecond) {
+        if (bytesPerSecond < 1024) return bytesPerSecond + " B/s";
+        if (bytesPerSecond < 1048576) return String.format(Locale.ROOT, "%.0f KB/s", bytesPerSecond / 1024d);
+        return String.format(Locale.ROOT, "%.2f MB/s", bytesPerSecond / 1048576d);
     }
 
     private void buildToolbar() {
@@ -1631,8 +1766,7 @@ public final class MainActivity extends Activity {
             if (bytes.size() + count > MAX_SOURCE_BYTES) throw new IOException(text("文件超过 2 MB", "File exceeds 2 MB"));
             bytes.write(buffer, 0, count);
         }
-        String code = bytes.toString(StandardCharsets.UTF_8.name());
-        if (code.startsWith("\ufeff")) code = code.substring(1);
+        String code = SourceText.decode(bytes.toByteArray());
         return code.replace("\r\n", "\n").replace('\r', '\n');
     }
 

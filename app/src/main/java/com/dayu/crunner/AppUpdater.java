@@ -26,6 +26,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
@@ -86,6 +87,17 @@ final class AppUpdater {
         void complete(Release release, String error);
     }
 
+    interface DownloadProgress {
+        void onProgress(String phase, long downloaded, long total, int attempt);
+    }
+
+    static final String PHASE_CONNECTING = "connecting";
+    static final String PHASE_DOWNLOADING = "downloading";
+    static final String PHASE_RETRYING = "retrying";
+    static final String PHASE_VERIFYING = "verifying";
+    private static final long PROGRESS_BYTE_STEP = 65_536L;
+    private static final long PROGRESS_TIME_STEP_NS = 64_000_000L;
+
     private AppUpdater() {}
 
     static int currentVersionCode(Context context) {
@@ -126,13 +138,17 @@ final class AppUpdater {
     }
 
     static void downloadAndInstall(Activity activity, Release release, Result callback) {
+        downloadAndInstall(activity, release, null, callback);
+    }
+
+    static void downloadAndInstall(Activity activity, Release release, DownloadProgress progress, Result callback) {
         final Context appContext = activity.getApplicationContext();
         IO.execute(() -> {
             File apk = null;
             String error = null;
             try {
                 if (release.code <= currentVersionCode(appContext)) throw new IllegalStateException("当前已是最新版本");
-                apk = download(appContext, release);
+                apk = download(appContext, release, progress);
                 verifyDownloadedPackage(appContext, apk, release.code);
             } catch (Exception failure) {
                 error = safeError(failure);
@@ -338,7 +354,7 @@ final class AppUpdater {
         }
     }
 
-    private static File download(Context context, Release release) throws Exception {
+    private static File download(Context context, Release release, DownloadProgress progress) throws Exception {
         File directory = new File(context.getCacheDir(), "updates");
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IllegalStateException("无法创建更新缓存目录");
         File temporary = new File(directory, APK_NAME + ".part");
@@ -351,6 +367,7 @@ final class AppUpdater {
         final int maxAttempts = 6;
         for (int attempt = 0; attempt < maxAttempts && (expectedBytes <= 0 || received < expectedBytes); attempt++) {
             if (attempt > 0) {
+                reportProgress(progress, PHASE_RETRYING, received, expectedBytes, attempt + 1);
                 try { Thread.sleep(400L * attempt); } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     break;
@@ -369,6 +386,7 @@ final class AppUpdater {
             FileOutputStream output = null;
             boolean attemptComplete = false;
             try {
+                if (attempt == 0) reportProgress(progress, PHASE_CONNECTING, received, expectedBytes, 1);
                 connection = openReleaseDownload(release.url, received);
                 int status = connection.getResponseCode();
                 if (status == 416 && received > 0) {
@@ -401,13 +419,7 @@ final class AppUpdater {
                 }
                 if (expectedBytes <= 0 && declared > 0) expectedBytes = declared;
                 input = connection.getInputStream();
-                byte[] buffer = new byte[16384];
-                for (int count; (count = input.read(buffer)) != -1;) {
-                    received += count;
-                    if (received > MAX_APK_BYTES) throw new IllegalStateException("更新包超过 100 MB");
-                    digest.update(buffer, 0, count);
-                    output.write(buffer, 0, count);
-                }
+                received = copyPackage(input, output, digest, received, expectedBytes, attempt + 1, progress);
                 output.getFD().sync();
                 if (expectedBytes > 0 && received != expectedBytes) throw new IOException("下载提前结束");
                 attemptComplete = true;
@@ -425,6 +437,7 @@ final class AppUpdater {
             throw new IllegalStateException("更新包下载不完整，已下载 " + received + "/" + expectedBytes + " 字节"
                     + (lastFailure == null || lastFailure.getMessage() == null ? "" : "（" + lastFailure.getMessage() + "）"));
         }
+        reportProgress(progress, PHASE_VERIFYING, received, expectedBytes, maxAttempts);
         String actual = hex(digest.digest());
         if (!actual.equalsIgnoreCase(release.sha256)) {
             temporary.delete();
@@ -433,6 +446,37 @@ final class AppUpdater {
         if (completed.exists() && !completed.delete()) throw new IllegalStateException("无法替换旧的更新缓存");
         if (!temporary.renameTo(completed)) throw new IllegalStateException("无法保存更新包");
         return completed;
+    }
+
+    static long copyPackage(InputStream input, OutputStream output, MessageDigest digest, long received,
+                            long expectedBytes, int attempt, DownloadProgress progress) throws IOException {
+        reportProgress(progress, PHASE_DOWNLOADING, received, expectedBytes, attempt);
+        long lastReported = received;
+        long lastReportNs = System.nanoTime();
+        byte[] buffer = new byte[16384];
+        for (int count; (count = input.read(buffer)) != -1;) {
+            received += count;
+            if (received > MAX_APK_BYTES) throw new IllegalStateException("更新包超过 100 MB");
+            digest.update(buffer, 0, count);
+            output.write(buffer, 0, count);
+            long now = System.nanoTime();
+            if (received == expectedBytes || received - lastReported >= PROGRESS_BYTE_STEP
+                    || now - lastReportNs >= PROGRESS_TIME_STEP_NS) {
+                reportProgress(progress, PHASE_DOWNLOADING, received, expectedBytes, attempt);
+                lastReported = received;
+                lastReportNs = now;
+            }
+        }
+        if (received != lastReported) reportProgress(progress, PHASE_DOWNLOADING, received, expectedBytes, attempt);
+        return received;
+    }
+
+    private static void reportProgress(DownloadProgress progress, String phase, long downloaded,
+                                       long total, int attempt) {
+        if (progress == null) return;
+        final long done = Math.max(0, downloaded);
+        final long size = Math.max(0, total);
+        MAIN.post(() -> progress.onProgress(phase, done, size, Math.max(1, attempt)));
     }
 
     private static HttpURLConnection openReleaseDownload(String address, long offset) throws Exception {
