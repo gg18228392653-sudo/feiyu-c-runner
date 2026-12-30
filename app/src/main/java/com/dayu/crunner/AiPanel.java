@@ -71,7 +71,7 @@ public final class AiPanel {
     private static final int WINDOW_GAP_DP = 8;
     private static final int TOOLBAR_DP = 49;
     private static final int STDIN_DP = 64;
-    private static final int MIN_WIDTH_DP = 340;
+    private static final int MIN_WIDTH_DP = 360;
     private static final int MIN_HEIGHT_DP = 214;
     private static final int ACTION_DP = 40;
     private static final int MAX_TITLE_CODE_POINTS = 24;
@@ -202,7 +202,7 @@ public final class AiPanel {
         geometry = host.getSharedPreferences("ai_geometry", Context.MODE_PRIVATE);
         this.codeAccess = codeAccess;
         this.agentPrompt = loadAgentPrompt(host);
-        desiredWidth = branchWindow ? dp(340) : dp(geometry.getInt("width_dp", 0));
+        desiredWidth = branchWindow ? dp(360) : dp(geometry.getInt("width_dp", 0));
         desiredHeight = branchWindow ? dp(320) : dp(geometry.getInt("height_dp", 0));
         int branchOffset = owner == null ? 0 : owner.windowOwner.branchWindows.size() + 1;
         xFraction = owner == null ? store.position("x")
@@ -210,7 +210,7 @@ public final class AiPanel {
         yFraction = owner == null ? store.position("y")
                 : geometry.getFloat(geometryPrefix + "y", clamp(owner.windowOwner.yFraction + .05f * branchOffset));
         if (branchWindow) {
-            desiredWidth = dp(geometry.getInt(geometryPrefix + "width_dp", 340));
+            desiredWidth = dp(geometry.getInt(geometryPrefix + "width_dp", 360));
             desiredHeight = dp(geometry.getInt(geometryPrefix + "height_dp", 320));
         }
         touchSlop = ViewConfiguration.get(host).getScaledTouchSlop();
@@ -586,7 +586,39 @@ public final class AiPanel {
         LinearLayout.LayoutParams sendSize = new LinearLayout.LayoutParams(dp(40), dp(40));
         sendSize.setMarginStart(dp(6));
         modeRow.addView(send, sendSize);
+        modeRow.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int available = right - left;
+            if (available != oldRight - oldLeft || available > 0) fitModeRow(available);
+        });
         if (!branchWindow) updateToolbarActions(0);
+    }
+
+    private void fitModeRow(int width) {
+        if (width <= 0 || reasoningButton == null || agentToggle == null || send == null) return;
+        LinearLayout.LayoutParams thought = (LinearLayout.LayoutParams) reasoningButton.getLayoutParams();
+        LinearLayout.LayoutParams agent = (LinearLayout.LayoutParams) agentToggle.getLayoutParams();
+        LinearLayout.LayoutParams delivery = (LinearLayout.LayoutParams) send.getLayoutParams();
+        int sendWidth = delivery.width > 0 ? delivery.width : dp(40);
+        int gapsAndSend = thought.getMarginEnd() + agent.getMarginStart() + agent.getMarginEnd()
+                + delivery.getMarginStart() + delivery.getMarginEnd() + sendWidth;
+        int available = Math.max(0, width - gapsAndSend);
+        int preferredThought = dp(118);
+        int preferredAgent = dp(140);
+        int thoughtWidth = preferredThought;
+        int agentWidth = preferredAgent;
+        if (available < preferredThought + preferredAgent) {
+            long total = preferredThought + preferredAgent;
+            thoughtWidth = (int) ((long) available * preferredThought / total);
+            agentWidth = Math.max(0, available - thoughtWidth);
+        }
+        if (thought.width != thoughtWidth) {
+            thought.width = thoughtWidth;
+            reasoningButton.setLayoutParams(thought);
+        }
+        if (agent.width != agentWidth) {
+            agent.width = agentWidth;
+            agentToggle.setLayoutParams(agent);
+        }
     }
 
     private void updateToolbarActions(int width) {
@@ -639,8 +671,9 @@ public final class AiPanel {
         int gapY = Math.min(margin, (bottom - top - 1) / 2);
         bounds.set(left + gapX, top + gapY, right - gapX, bottom - gapY);
 
-        int toolbarBottom = Math.max(bounds.top, dp(TOOLBAR_DP) + margin);
-        int stdinTop = Math.min(bounds.bottom, root.getHeight() - dp(STDIN_DP) - margin);
+        boolean compactHost = root.getResources().getConfiguration().screenHeightDp < 480;
+        int toolbarBottom = Math.max(bounds.top, dp(compactHost ? 37 : TOOLBAR_DP) + margin);
+        int stdinTop = Math.min(bounds.bottom, root.getHeight() - dp(compactHost ? 52 : STDIN_DP) - margin);
         int defaultTop = toolbarBottom;
         int defaultBottom = stdinTop;
         if (defaultBottom - defaultTop < dp(MIN_HEIGHT_DP) || keyboardVisible()) defaultBottom = bounds.bottom;
@@ -648,8 +681,9 @@ public final class AiPanel {
 
         int width = clampSize(desiredWidth > 0 ? desiredWidth : defaultWidth(right - left),
                 MIN_WIDTH_DP, bounds.width());
+        int comfortableHeight = Math.min(dp(460), Math.max(defaultBottom - defaultTop, bounds.height() - dp(48)));
         int height = desiredHeight > 0 ? clampSize(desiredHeight, MIN_HEIGHT_DP, bounds.height())
-                : Math.min(dp(460), defaultBottom - defaultTop);
+                : clampSize(comfortableHeight, MIN_HEIGHT_DP, bounds.height());
         int xRoom = bounds.width() - width;
         int yRoom = bounds.height() - height;
         int x = resizing ? Math.max(bounds.left, Math.min(bounds.left + xRoom, resizeLeft))
@@ -666,13 +700,30 @@ public final class AiPanel {
             window.setLayoutParams(params);
         }
         if (windowHeight != height || windowWidth != width) {
-            boolean shortPanel = height < dp(280);
-            titleBar.getLayoutParams().height = dp(shortPanel ? 40 : 44);
-            int vertical = dp(shortPanel ? 3 : 6);
-            composerRow.setPadding(dp(8), vertical, dp(8), vertical);
-            composer.setMinHeight(dp(shortPanel ? 36 : 44));
-            composer.setMinimumHeight(dp(shortPanel ? 36 : 44));
-            composer.setMaxLines(shortPanel ? 2 : height < dp(380) ? 3 : 5);
+            boolean compact = height < dp(330) || root.getHeight() < dp(480);
+            titleBar.getLayoutParams().height = dp(compact ? 40 : 44);
+            int vertical = dp(compact ? 3 : 6);
+            int horizontal = dp(compact ? 7 : 8);
+            composerRow.setPadding(horizontal, vertical, horizontal, vertical);
+            composer.setPadding(dp(6), dp(compact ? 3 : 5), dp(6), dp(compact ? 5 : 7));
+            int composerHeight = dp(compact ? 36 : 44);
+            composer.setMinHeight(composerHeight);
+            composer.setMinimumHeight(composerHeight);
+            composer.setMaxLines(height < dp(280) ? 2 : height < dp(380) ? 3 : 5);
+            LinearLayout.LayoutParams inputLayout = (LinearLayout.LayoutParams) composerRow.getLayoutParams();
+            int side = dp(compact ? 6 : 8);
+            int above = dp(compact ? 1 : 3);
+            int below = dp(compact ? 4 : 8);
+            if (inputLayout.leftMargin != side || inputLayout.rightMargin != side
+                    || inputLayout.topMargin != above || inputLayout.bottomMargin != below) {
+                inputLayout.setMargins(side, above, side, below);
+                composerRow.setLayoutParams(inputLayout);
+            }
+            int rightGutter = dp(compact ? 48 : 56);
+            if (list.getPaddingRight() != rightGutter) {
+                list.setPadding(dp(12), dp(6), rightGutter, dp(4));
+            }
+            fitModeRow(width - dp(2) - 2 * side - 2 * horizontal);
             updateToolbarActions(width - dp(2));
             if (historyDrawer != null) updateHistoryWidth(width);
             windowHeight = height;
@@ -870,7 +921,7 @@ public final class AiPanel {
     private void resizeOptions() {
         showDialog(new AlertDialog.Builder(themed()).setTitle("窗口大小")
                 .setItems(new String[]{"紧凑", "标准", "最大"}, (d, which) -> {
-                    desiredWidth = which == 2 ? bounds.width() : dp(which == 0 ? 320 : 456);
+                    desiredWidth = which == 2 ? bounds.width() : dp(which == 0 ? 360 : 456);
                     desiredHeight = which == 2 ? bounds.height() : dp(which == 0 ? 290 : 460);
                     place();
                     saveGeometry();
@@ -2871,6 +2922,7 @@ public final class AiPanel {
                 android.widget.Toast.makeText(host, "已插入代码", android.widget.Toast.LENGTH_SHORT).show();
             }
             @Override public void onRegenerate() { if (!branchWindow && bound != null) start(bound); }
+            @Override public boolean canBranchFromReply() { return !branchWindow; }
             @Override public void onBranchFromReply() {
                 if (branchWindow || bound == null || !bound.complete) return;
                 openBranch("从回复分叉", bound.reply);
@@ -2937,8 +2989,7 @@ public final class AiPanel {
                     + (reasoningExpanded ? "  收起 ↑" : "  展开 ↓"));
             thinkingToggle.setContentDescription(reasoningExpanded ? "收起思考过程" : "展开思考过程");
             boolean finished = !generating && !"生成中".equals(turn.state) && !"思考中".equals(turn.state);
-             reply.bind(turn.reply, finished, !branchWindow && active == null && finished,
-                     branchWindow ? null : replyActions);
+            reply.bind(turn.reply, finished, !branchWindow && active == null && finished, replyActions);
             reply.setVisibility(turn.reply.isEmpty() && (generating || !finished) ? View.GONE : View.VISIBLE);
             if (!TextUtils.equals(state.getText(), turn.state)) state.setText(turn.state);
             state.setVisibility(turn.state.isEmpty() ? View.GONE : View.VISIBLE);

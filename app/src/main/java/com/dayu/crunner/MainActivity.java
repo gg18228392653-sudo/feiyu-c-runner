@@ -132,6 +132,7 @@ public final class MainActivity extends Activity {
     private boolean symbolsEnabled;
     private boolean runExpectsInput;
     private boolean updateDownloading;
+    private boolean compactChrome;
     private String updateProgressStage = "";
     private long updateProgressSampleAt, updateProgressSampleBytes, updateProgressSpeed;
     private NativeCompiler.Session session;
@@ -157,6 +158,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle bundle) {
         super.onCreate(bundle);
         prefs = getSharedPreferences("state", MODE_PRIVATE);
+        compactChrome = getResources().getConfiguration().screenHeightDp < 480;
         themeMode = prefs.getInt("theme_mode", prefs.contains("light") ? (prefs.getBoolean("light", false) ? 1 : 2) : 0);
         fontSize = Math.max(12, Math.min(24, prefs.getInt("font", 16)));
         symbolsEnabled = prefs.getBoolean("symbols", false);
@@ -600,12 +602,14 @@ public final class MainActivity extends Activity {
 
     private void buildToolbar() {
         LinearLayout bar = row();
-        bar.setPadding(dp(8), 0, dp(8), 0);
+        int edge = dp(compactChrome ? 6 : 8);
+        int control = dp(compactChrome ? 42 : 48);
+        bar.setPadding(edge, 0, edge, 0);
         bar.setBackgroundColor(colors.chrome);
-        workspace.addView(bar, new LinearLayout.LayoutParams(-1, dp(56)));
+        workspace.addView(bar, new LinearLayout.LayoutParams(-1, dp(compactChrome ? 44 : 56)));
         fileButton = iconAction(text("文件", "Files"), Icon.MENU, false, v -> toggleDrawer());
         insetIconBackground(fileButton, actionSurface(fileButton, false));
-        bar.addView(fileButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        bar.addView(fileButton, new LinearLayout.LayoutParams(control, control));
         fileLabel = label("", 13, colors.text);
         fileLabel.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         fileLabel.setTypeface(Typeface.MONOSPACE);
@@ -617,13 +621,16 @@ public final class MainActivity extends Activity {
         bar.addView(fileLabel, new LinearLayout.LayoutParams(0, -1, 1));
         applyButton = button(text("应用", "Apply"), null, true, v -> applyAgentPreview());
         applyButton.setVisibility(View.GONE);
-        bar.addView(applyButton, new LinearLayout.LayoutParams(-2, dp(48)));
+        int applyHeight = dp(compactChrome ? 40 : 48);
+        applyButton.setMinHeight(applyHeight);
+        applyButton.setMinimumHeight(applyHeight);
+        bar.addView(applyButton, new LinearLayout.LayoutParams(-2, applyHeight));
         undoButton = iconAction(text("撤销", "Undo"), Icon.UNDO, false, v -> {
             if (agentPreview != null) cancelAgentPreview(); else editor.undoEdit();
         });
         redoButton = iconAction(text("重做", "Redo"), Icon.REDO, false, v -> editor.redoEdit());
-        bar.addView(undoButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        bar.addView(redoButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        bar.addView(undoButton, new LinearLayout.LayoutParams(control, control));
+        bar.addView(redoButton, new LinearLayout.LayoutParams(control, control));
         run = iconAction(text("运行", "Run"), Icon.PLAY, true, v -> {
             if (isActive()) stopCode(); else runCode();
         });
@@ -631,7 +638,7 @@ public final class MainActivity extends Activity {
         insetIconBackground(run, colors.interactive(run, colors.runAccent, 0, 12));
         insetIconBackground(settingsButton, actionSurface(settingsButton, false));
         bar.addView(run, new LinearLayout.LayoutParams(dp(42), dp(42)));
-        bar.addView(settingsButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        bar.addView(settingsButton, new LinearLayout.LayoutParams(control, control));
 
         FrameLayout installedRoot = root;
         LinearLayout installedWorkspace = workspace;
@@ -770,12 +777,14 @@ public final class MainActivity extends Activity {
         panel.setBackgroundColor(colors.panel);
         LinearLayout bar = row();
         bar.setBackgroundColor(colors.panel);
-        bar.setPadding(dp(4), 0, dp(4), 0);
-        panel.addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
+        int barHeight = dp(compactChrome ? 40 : 48);
+        int side = dp(compactChrome ? 38 : 48);
+        bar.setPadding(dp(compactChrome ? 3 : 4), 0, dp(compactChrome ? 3 : 4), 0);
+        panel.addView(bar, new LinearLayout.LayoutParams(-1, barHeight));
         outputTab = compactText(text("输出", "Output"), v -> selectPanel(false));
         problemsTab = compactText(text("问题", "Problems"), v -> selectPanel(true));
-        bar.addView(outputTab, new LinearLayout.LayoutParams(-2, dp(48)));
-        bar.addView(problemsTab, new LinearLayout.LayoutParams(-2, dp(48)));
+        bar.addView(outputTab, new LinearLayout.LayoutParams(-2, barHeight));
+        bar.addView(problemsTab, new LinearLayout.LayoutParams(-2, barHeight));
         runState = label("", 12, colors.muted);
         runState.setSingleLine(true);
         runState.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -798,7 +807,7 @@ public final class MainActivity extends Activity {
             rebuildProblems();
             updateGutter();
         });
-        bar.addView(clear, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        bar.addView(clear, new LinearLayout.LayoutParams(side, side));
         Button aiButton = compactText("AI", v -> {
             if (ai.isOpen()) ai.close();
             else { closeDrawer(); ai.show(); }
@@ -809,7 +818,7 @@ public final class MainActivity extends Activity {
                 colors.interactive(aiButton, colors.accentSoft, 0, 8), dp(4), dp(4), dp(4), dp(4)));
         aiButton.setPadding(dp(12), 0, dp(12), 0);
         aiButton.setTooltipText(text("AI 对话", "AI chat"));
-        bar.addView(aiButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        bar.addView(aiButton, new LinearLayout.LayoutParams(compactChrome ? dp(44) : dp(48), side));
         line(panel, colors.hairline, 1);
         FrameLayout body = new FrameLayout(this);
         panel.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -831,7 +840,7 @@ public final class MainActivity extends Activity {
         problemsEmpty.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout inputBar = row();
         inputRow = inputBar;
-        inputBar.setPadding(dp(16), dp(4), dp(8), dp(4));
+        inputBar.setPadding(dp(compactChrome ? 12 : 16), 0, dp(compactChrome ? 6 : 8), 0);
         inputBar.setBackgroundColor(colors.panel);
         TextView stdin = label("stdin", 11, colors.muted);
         stdin.setTypeface(Typeface.MONOSPACE);
@@ -840,7 +849,7 @@ public final class MainActivity extends Activity {
         stdin.setPadding(0, 0, dp(10), 0);
         stdin.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         if (getResources().getConfiguration().screenWidthDp >= 600) inputBar.addView(stdin);
-        panel.addView(inputBar, new LinearLayout.LayoutParams(-1, dp(56)));
+        panel.addView(inputBar, new LinearLayout.LayoutParams(-1, dp(compactChrome ? 44 : 56)));
         terminalInput = new EditText(themed());
         terminalInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_NORMAL);
@@ -851,7 +860,7 @@ public final class MainActivity extends Activity {
         terminalInput.setHintTextColor(colors.muted);
         terminalInput.setContentDescription(text("程序输入", "Program input"));
         terminalInput.setBackground(colors.surface(terminalInput, colors.editor, colors.line, 3));
-        terminalInput.setPadding(dp(16), 0, dp(16), 0);
+        terminalInput.setPadding(dp(compactChrome ? 12 : 16), 0, dp(compactChrome ? 12 : 16), 0);
         terminalInput.setOnFocusChangeListener((view, focused) -> updateInputFrame());
         terminalInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1024)});
         terminalInput.setSaveEnabled(false);
@@ -862,12 +871,13 @@ public final class MainActivity extends Activity {
             if (event == null || event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) sendInput();
             return true;
         });
-        LinearLayout.LayoutParams inputSize = new LinearLayout.LayoutParams(0, dp(48), 1);
+        int inputHeight = dp(compactChrome ? 38 : 48);
+        LinearLayout.LayoutParams inputSize = new LinearLayout.LayoutParams(0, inputHeight, 1);
         inputSize.setMarginEnd(dp(8));
         inputBar.addView(terminalInput, inputSize);
         send = iconAction(text("发送输入", "Send input"), Icon.SEND, true, v -> sendInput());
         send.setBackground(colors.interactive(send, colors.accentSoft, 0, 12));
-        inputBar.addView(send, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        inputBar.addView(send, new LinearLayout.LayoutParams(inputHeight, inputHeight));
         return panel;
     }
 

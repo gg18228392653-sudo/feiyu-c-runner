@@ -37,12 +37,14 @@ final class AiReplyView extends LinearLayout {
         void onInsert(String code);
         void onRegenerate();
         default void onBranchFromReply() {}
+        default boolean canBranchFromReply() { return true; }
         void onBranch(String action, String selection);
     }
 
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final int ACTION_DP = 48;
+    private static final int CODE_ACTION_DP = 40;
 
     private static final Pattern INLINE_CODE = Pattern.compile("(?<![\\\\`])`([^`\r\n]++)`(?!`)");
 
@@ -53,9 +55,7 @@ final class AiReplyView extends LinearLayout {
     private String lastReply;
     private boolean lastFinished;
     private Actions actions;
-    private String primaryCode;
     private boolean regenEnabled;
-    private PartView primarySection;
     private LinearLayout replyActions;
     private ActionButton regenerate, branch;
 
@@ -107,29 +107,13 @@ final class AiReplyView extends LinearLayout {
     }
 
     private void bindActions(boolean finished, boolean canRegenerate) {
-        int primary = -1;
-        int usable = 0;
-        boolean hasExplicit = false;
-        if (finished && actions != null) {
-            for (int i = 0; i < parts.size(); i++) {
-                AiReplyText.Part part = parts.get(i);
-                if (!part.canUseAsC() || part.text.trim().isEmpty()) continue;
-                usable++;
-                if (primary == -1 || (part.isC() && !hasExplicit)) {
-                    primary = i;
-                    hasExplicit = part.isC();
-                }
-            }
+        for (int i = 0; i < parts.size(); i++) {
+            AiReplyText.Part part = parts.get(i);
+            if (part.isCode() && i < sections.size()) sections.get(i).setCodeActions(part);
         }
-        primaryCode = primary < 0 ? null : parts.get(primary).text;
-        PartView section = primary < 0 ? null : sections.get(primary);
-        if (primarySection != null && primarySection != section) primarySection.setPrimary(false, false);
-        primarySection = section;
-        if (section != null) section.setPrimary(true, usable > 1);
-
         regenEnabled = finished && canRegenerate && actions != null;
-        boolean canBranch = finished && actions != null && !parts.isEmpty();
-        if (primaryCode == null && !regenEnabled && !canBranch) {
+        boolean canBranch = finished && actions != null && actions.canBranchFromReply() && !parts.isEmpty();
+        if (!regenEnabled && !canBranch) {
             if (replyActions != null && replyActions.getParent() == this) removeView(replyActions);
             return;
         }
@@ -232,21 +216,22 @@ final class AiReplyView extends LinearLayout {
         final LinearLayout header;
         final CodeScroll scroll;
         private ActionButton copy, insert;
+        private String code = "";
         private String shownText;
         private String shownPreview;
         private String shownLanguage;
         private boolean hadPrecedingPart, hadFollowingPart;
         private boolean renderedFinished;
 
-        PartView(boolean code) {
-            isCode = code;
+        PartView(boolean codePart) {
+            isCode = codePart;
             body = new TextView(getContext());
             body.setTextColor(theme.text);
             body.setHighlightColor(theme.selection);
             body.setTextIsSelectable(true);
-            body.setTextSize(code ? 14 : 15);
-            body.setLineSpacing(dp(code ? 2 : 3), 1f);
-            if (!code) {
+            body.setTextSize(codePart ? 14 : 15);
+            body.setLineSpacing(dp(codePart ? 2 : 3), 1f);
+            if (!codePart) {
                 root = body;
                 language = null;
                 header = null;
@@ -269,7 +254,7 @@ final class AiReplyView extends LinearLayout {
             header = new LinearLayout(getContext());
             header.setOrientation(HORIZONTAL);
             header.setGravity(Gravity.CENTER_VERTICAL);
-            header.setMinimumHeight(dp(ACTION_DP));
+            header.setMinimumHeight(dp(CODE_ACTION_DP));
             header.setBackgroundColor(theme.floatingBar);
             card.addView(header, new LayoutParams(MATCH, WRAP));
 
@@ -282,6 +267,17 @@ final class AiReplyView extends LinearLayout {
             language.setSingleLine(true);
             language.setEllipsize(android.text.TextUtils.TruncateAt.END);
             header.addView(language, new LayoutParams(0, WRAP, 1));
+            copy = action(Icon.COPY, label("复制代码", "Copy code"), v -> {
+                if (actions != null && !code.trim().isEmpty()) actions.onCopy(code);
+            });
+            insert = action(Icon.INSERT, label("插入代码", "Insert code"), v -> {
+                if (actions != null && !code.trim().isEmpty()) actions.onInsert(code);
+            });
+            copy.setVisibility(GONE);
+            insert.setVisibility(GONE);
+            LayoutParams codeButton = new LayoutParams(dp(CODE_ACTION_DP), dp(CODE_ACTION_DP));
+            header.addView(copy, codeButton);
+            header.addView(insert, new LayoutParams(dp(CODE_ACTION_DP), dp(CODE_ACTION_DP)));
 
             View divider = new View(getContext());
             divider.setBackgroundColor(theme.hairline);
@@ -309,31 +305,15 @@ final class AiReplyView extends LinearLayout {
             scroll.addView(body, new FrameLayout.LayoutParams(WRAP, WRAP));
         }
 
-        void setPrimary(boolean primary, boolean multiple) {
-            if (!primary) {
-                if (copy != null) {
-                    copy.setVisibility(GONE);
-                    insert.setVisibility(GONE);
-                }
-                return;
-            }
-            String copyLabel = multiple ? label("复制主代码块", "Copy primary code block") : label("复制代码", "Copy code");
-            String insertLabel = multiple ? label("插入主代码块", "Insert primary code block") : label("插入代码", "Insert code");
-            if (copy == null) {
-                copy = action(Icon.COPY, copyLabel, v -> {
-                    if (actions != null && primarySection == this && primaryCode != null) actions.onCopy(primaryCode);
-                });
-                insert = action(Icon.INSERT, insertLabel, v -> {
-                    if (actions != null && primarySection == this && primaryCode != null) actions.onInsert(primaryCode);
-                });
-                header.addView(copy, actionSize());
-                header.addView(insert, actionSize());
-            } else {
-                copy.setLabel(copyLabel);
-                insert.setLabel(insertLabel);
-                copy.setVisibility(VISIBLE);
-                insert.setVisibility(VISIBLE);
-            }
+        void setCodeActions(AiReplyText.Part part) {
+            code = part.text;
+            boolean hasCode = !code.trim().isEmpty();
+            copy.setVisibility(hasCode ? VISIBLE : GONE);
+            insert.setVisibility(hasCode && part.canUseAsC() ? VISIBLE : GONE);
+            copy.setEnabled(hasCode);
+            copy.setFocusable(hasCode);
+            insert.setEnabled(hasCode && part.canUseAsC());
+            insert.setFocusable(hasCode && part.canUseAsC());
         }
 
         void bind(AiReplyText.Part part, boolean followsPart, boolean precedesPart, boolean finished) {
