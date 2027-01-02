@@ -90,6 +90,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService historyWorker = Executors.newSingleThreadExecutor();
     private final ArrayList<RecentDocument> recentDocuments = new ArrayList<>();
     private final StringBuilder output = new StringBuilder(), pendingDiagnostic = new StringBuilder();
+    private final ConsoleColors consoleColors = new ConsoleColors();
     private String outputFooter = "";
     private final ArrayList<CompilerDiagnostic> diagnostics = new ArrayList<>();
     private final Map<Integer, CompilerDiagnostic.Severity> marks = new HashMap<>();
@@ -797,6 +798,7 @@ public final class MainActivity extends Activity {
         bar.addView(elapsed);
         ImageButton clear = iconAction(text("清空输出与问题", "Clear output and problems"), Icon.CLEAR, false, v -> {
             output.setLength(0);
+            consoleColors.clear();
             outputFooter = "";
             pendingDiagnostic.setLength(0);
             pendingOverflow = false;
@@ -924,6 +926,7 @@ public final class MainActivity extends Activity {
                 || source.matches("(?s).*\\bfscanf\\s*\\(\\s*stdin\\s*,.*")
                 || source.matches("(?s).*\\bfgets\\s*\\([^,]+,\\s*[^,]+,\\s*stdin\\s*\\).*" );
         output.setLength(0);
+        consoleColors.reset();
         outputFooter = "";
         pendingDiagnostic.setLength(0);
         pendingOverflow = false;
@@ -1008,6 +1011,7 @@ public final class MainActivity extends Activity {
     }
 
     private void finishRun(int result) {
+        receiveText(consoleColors.finish());
         if (!pendingOverflow && pendingDiagnostic.length() != 0) addDiagnostic(pendingDiagnostic.toString());
         pendingDiagnostic.setLength(0);
         exitCode = result;
@@ -1114,6 +1118,14 @@ public final class MainActivity extends Activity {
     }
 
     private void receive(String chunk) {
+        int previous = consoleColors.attribute();
+        String text = consoleColors.read(chunk);
+        if (previous != consoleColors.attribute()) applyConsoleColors();
+        receiveText(text);
+    }
+
+    private void receiveText(String chunk) {
+        if (chunk.isEmpty()) return;
         appendOutput(chunk);
         int from = 0;
         for (int i = 0; i <= chunk.length(); i++) {
@@ -1194,7 +1206,13 @@ public final class MainActivity extends Activity {
         if (atEnd && !problemPanel) scrollOutputEnd();
     }
 
+    private void applyConsoleColors() {
+        consoleText.setTextColor(consoleColors.foreground(colors.text));
+        consoleScroll.setBackgroundColor(consoleColors.background(colors.panel));
+    }
+
     private void renderOutput() {
+        applyConsoleColors();
         String transcript = output.toString();
         if (outputFooter.isEmpty() || !transcript.endsWith(outputFooter)) {
             consoleText.setText(transcript);
@@ -1573,6 +1591,7 @@ public final class MainActivity extends Activity {
         exitCode = 0;
         runSource = null;
         output.setLength(0);
+        consoleColors.reset();
         outputFooter = "";
         pendingDiagnostic.setLength(0);
         pendingOverflow = false;

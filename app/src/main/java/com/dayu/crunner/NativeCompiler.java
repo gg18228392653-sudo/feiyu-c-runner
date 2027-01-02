@@ -19,7 +19,7 @@ final class NativeCompiler {
 
     static synchronized File prepare(Context context) throws IOException {
         File root = new File(context.getFilesDir(), "tcc");
-        File marker = new File(root, ".ready-6");
+        File marker = new File(root, ".ready-7");
         if (marker.isFile()) return root;
         deleteTree(root);
         copyTree(context, "tcc", root);
@@ -46,9 +46,9 @@ final class NativeCompiler {
             ArrayList<String> command = new ArrayList<>();
             Collections.addAll(command, compiler.getAbsolutePath(), "-I" + include,
                     "-I" + new File(include, "aarch64-linux-android"), "-B" + lib,
-                    "-L" + lib, "-L/system/lib64", "-lm");
+                    "-L" + lib, "-L/system/lib64", "-lm", "-ldl");
             if (https != null) command.add("-D__FEIYU_HTTP_SOCKET=\"" + https.socketName + "\"");
-            Collections.addAll(command, "-run", sourceFile.getName());
+            Collections.addAll(command, new File(lib, "console.c").getAbsolutePath(), "-run", sourceFile.getName());
             String[] args = command.toArray(new String[0]);
             try {
                 System.loadLibrary("pty");
